@@ -155,6 +155,10 @@ const beamApi = {
    */
   payloads: (): Promise<PayloadEvent[]> => ipcRenderer.invoke('beam:payloads'),
 
+  /** Look up a complete payload by datagram ID. */
+  payloadByDatagramId: (datagramId: string): Promise<PayloadEvent> =>
+    ipcRenderer.invoke('beam:payload-by-datagram-id', datagramId),
+
   /**
    * Subscribe to live payload tail (SSE via IPC).
    * Returns a cleanup function that stops the tail.

@@ -11,6 +11,7 @@ import SeismographPanel from './components/SeismographPanel';
 import SysmonPanel from './components/SysmonPanel';
 import GeoSearch from './components/GeoSearch';
 import DeviceQueueReportBox from './components/DeviceQueueReportBox';
+import DatagramLookup from './components/DatagramLookup';
 import { beamController, ConnectionState } from './controllers/BeamController';
 import { mapController } from './controllers/MapController';
 import { AuthStateResponse, WorkspaceInfo, beamApi } from './services/beamApi';
@@ -419,6 +420,7 @@ export default function App() {
 
           {/* Right side: device queue report + payload feed */}
           <div className="overlay-right">
+            <DatagramLookup />
             <DeviceQueueReportBox />
             <PayloadFeed workspaceId={activeWorkspace?.workspaceId ?? null} />
           </div>

@@ -220,6 +220,17 @@ export function setupBeamHandlers(): void {
     );
   });
 
+  ipcMain.handle('beam:payload-by-datagram-id', async (_event, datagramId: string) => {
+    const payload = await beamFetch<Record<string, unknown>>(
+      `/api/payloads/${encodeURIComponent(datagramId)}`
+    );
+    await enrichWithSensorData(payload);
+    if (payload.sensorType === undefined && !payload.content && typeof payload.type === 'string' && typeof payload.contentBytes === 'string') {
+      payload.content = await deserializeContent(payload.type, payload.contentBytes);
+    }
+    return payload;
+  });
+
   ipcMain.handle('beam:network', () => beamFetch('/api/device/network'));
 
   ipcMain.handle('beam:queue', (_e, channel?: string) => {

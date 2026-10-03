@@ -415,6 +415,112 @@
   gap: 8px;
 }
 
+.datagram-lookup {
+  width: 292px;
+  max-height: calc(100vh - 220px);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-family: var(--font-mono);
+  pointer-events: auto;
+}
+
+.datagram-lookup-form,
+.datagram-lookup-results {
+  border: 1px solid var(--border-bright);
+  background: rgba(9, 14, 21, 0.94);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}
+
+.datagram-lookup-form {
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  padding: 0 7px;
+}
+
+.datagram-lookup-icon {
+  display: flex;
+  color: var(--accent-cyan);
+  margin-right: 6px;
+}
+
+.datagram-lookup-icon svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+}
+
+.datagram-lookup-input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  color: var(--text-primary);
+  background: transparent;
+  font: 11px var(--font-mono);
+  letter-spacing: 0.04em;
+}
+
+.datagram-lookup-input::placeholder {
+  color: var(--text-muted);
+}
+
+.datagram-lookup-button {
+  border: 0;
+  padding: 5px 3px 5px 8px;
+  color: var(--accent-cyan);
+  background: transparent;
+  font: 10px var(--font-mono);
+  letter-spacing: 0.06em;
+  cursor: pointer;
+}
+
+.datagram-lookup-button:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.datagram-lookup-results {
+  min-height: 42px;
+  overflow: auto;
+}
+
+.datagram-lookup-title {
+  position: sticky;
+  top: 0;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  color: var(--accent-cyan);
+  background: rgba(9, 14, 21, 0.98);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+}
+
+.datagram-lookup-results pre {
+  margin: 0;
+  padding: 9px 10px;
+  color: var(--text-primary);
+  font: 10px/1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.datagram-lookup-message {
+  padding: 9px 10px;
+  border: 1px solid var(--border-bright);
+  background: rgba(9, 14, 21, 0.94);
+  font: 10px/1.5 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.datagram-lookup-error {
+  color: var(--accent-red);
+}
+
 .overlay-center {
   position: absolute;
   top: 40px;

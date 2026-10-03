@@ -171,6 +171,9 @@ export const beamApi = {
 
   payloads: (): Promise<PayloadEvent[]> => window.beamApi.payloads(),
 
+  payloadByDatagramId: (datagramId: string): Promise<PayloadEvent> =>
+    window.beamApi.payloadByDatagramId(datagramId),
+
   tailPayloads: (callback: (payload: PayloadEvent) => void): (() => void) =>
     window.beamApi.tailPayloads(callback),
 
@@ -227,6 +230,7 @@ declare global {
       deviceDisconnect: () => Promise<boolean>;
       identities: () => Promise<IdentityDTO[]>;
       payloads: () => Promise<PayloadEvent[]>;
+      payloadByDatagramId: (datagramId: string) => Promise<PayloadEvent>;
       tailPayloads: (callback: (payload: PayloadEvent) => void) => () => void;
       network: () => Promise<NetworkStateDTO>;
       tailNetwork: (callback: (state: NetworkStateDTO) => void) => () => void;
