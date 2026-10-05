@@ -46,7 +46,10 @@ export default function DatagramLookup() {
       {error && <div className="datagram-lookup-message datagram-lookup-error" role="alert">{error}</div>}
       {payload && (
         <div className="datagram-lookup-results">
-          <div className="datagram-lookup-title">PAYLOAD · {payload.datagramId ?? datagramId.trim()}</div>
+          <div className="datagram-lookup-title">
+            PAYLOAD · {payload.datagramId ?? datagramId.trim()}
+            <button className="datagram-lookup-close" onClick={() => setPayload(null)} aria-label="Close results">✕</button>
+          </div>
           <pre>{JSON.stringify(payload, null, 2)}</pre>
         </div>
       )}

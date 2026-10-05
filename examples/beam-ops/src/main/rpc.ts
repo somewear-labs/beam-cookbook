@@ -13,7 +13,7 @@ function getRpcBin(): string {
 // holding the webhook port (:8080).
 function killZombies(): void {
   try {
-    execSync('pkill -9 -f "rpc_"', { stdio: 'ignore' });
+    execSync('pkill -9 -f "bin/rpc shell"', { stdio: 'ignore' });
   } catch {
     // Nothing matched — pkill exits 1 when no processes were found.
   }
@@ -77,9 +77,9 @@ export function setupRpcHandlers(): void {
     // Create a fresh session for the new child *after* the old one is gone.
     const session = ++currentSession;
 
-    const args = ['shell', '--timeout', '30m', '--webhook-port', '8080', '--workspace', String(workspaceId)];
+    const args = ['shell', '--timeout', '30m', '--webhook-port', '8080'];
     if (targetUserId) {
-      args.push('--target-user-id', String(targetUserId));
+      args.push('-target-user', String(targetUserId));
     }
 
     child = spawn(getRpcBin(), args, { stdio: ['pipe', 'pipe', 'pipe'] });

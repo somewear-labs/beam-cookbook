@@ -83,7 +83,7 @@ export default function EdgeComputePanel() {
     const wsNum = parseInt(workspaceId, 10);
     if (isNaN(portNum) || isNaN(wsNum) || wsNum === 0) return;
 
-    setLines([mkLine('meta', `starting  rpc server --port ${portNum} --workspace ${wsNum}`)]);
+    setLines([mkLine('meta', `starting  rpc server --port ${portNum}`)]);
     try {
       await window.edgeApi.start(portNum, wsNum);
       setRunning(true);

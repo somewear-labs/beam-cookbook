@@ -63,7 +63,7 @@ export function setupEdgeComputeHandlers(): void {
 
     saveConfig({ port, workspaceId });
 
-    const args = ['server', '--port', String(port), '--workspace', String(workspaceId)];
+    const args = ['server', '--port', String(port)];
     child = spawn(getRpcBin(), args, { stdio: ['ignore', 'pipe', 'pipe'] });
 
     const push = (buf: Buffer) => {
