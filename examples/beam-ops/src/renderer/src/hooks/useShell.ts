@@ -18,6 +18,7 @@ export interface NodeSysInfo {
 export interface UseShellReturn {
   lines: ShellLine[];
   running: boolean;
+  connecting: boolean;
   elapsed: number | null;
   input: string;
   setInput: (v: string) => void;
@@ -32,6 +33,7 @@ export interface UseShellReturn {
 export function useShell(): UseShellReturn {
   const [lines, setLines] = useState<ShellLine[]>([]);
   const [running, setRunning] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const [elapsed, setElapsed] = useState<number | null>(null);
   const [input, setInputState] = useState('');
 
@@ -39,6 +41,7 @@ export function useShell(): UseShellReturn {
   const sessionRef = useRef(0);
   const cleanupRef = useRef<(() => void) | null>(null);
   const runningRef = useRef(false);
+  const connectingRef = useRef(false);
   const inputRef = useRef('');
   const historyRef = useRef<string[]>([]);
   const histIdxRef = useRef(-1);
@@ -79,7 +82,9 @@ export function useShell(): UseShellReturn {
     stopElapsed();
     rpcApi.stop().catch(() => {});
     runningRef.current = false;
+    connectingRef.current = false;
     setRunning(false);
+    setConnecting(false);
     setLines([]);
     setInput('');
     histIdxRef.current = -1;
@@ -98,14 +103,32 @@ export function useShell(): UseShellReturn {
 
     const session = ++sessionRef.current;
 
-    setLines([mkLine('meta', `connecting to ${label}…`)]);
+    setLines([mkLine('meta', `connecting to ${label}… (satellite link — may take up to 60s)`)]);
     runningRef.current = false;
+    connectingRef.current = false;
     setRunning(false);
+    setConnecting(false);
     setInput('');
     histIdxRef.current = -1;
 
     const offOutput = rpcApi.onOutput((text) => {
       if (sessionRef.current !== session) return;
+
+      // Protocol markers from the rpc shell — consumed here, not shown in the terminal.
+      if (text === 'GRSH:READY') {
+        connectingRef.current = false;
+        runningRef.current = true;
+        setConnecting(false);
+        setRunning(true);
+        return;
+      }
+      if (text === 'GRSH:FAILED') {
+        connectingRef.current = false;
+        setConnecting(false);
+        setLines(prev => [...prev, mkLine('meta', 'no response from target — is the rpc server running?')]);
+        return;
+      }
+
       stopElapsed();
       const m = text.match(/^NODEINFO:([^|]*)\|([^|]*)\|(.*)$/);
       if (m) {
@@ -120,7 +143,9 @@ export function useShell(): UseShellReturn {
       if (sessionRef.current !== session) return;
       stopElapsed();
       runningRef.current = false;
+      connectingRef.current = false;
       setRunning(false);
+      setConnecting(false);
       setLines(prev => [...prev, mkLine('meta', `exited (${code ?? '?'})`)]);
     });
 
@@ -128,7 +153,9 @@ export function useShell(): UseShellReturn {
       if (sessionRef.current !== session) return;
       stopElapsed();
       runningRef.current = false;
+      connectingRef.current = false;
       setRunning(false);
+      setConnecting(false);
       setLines(prev => [...prev, mkLine('meta', `error: ${msg}`)]);
     });
 
@@ -137,14 +164,17 @@ export function useShell(): UseShellReturn {
     rpcApi.start(wsNum, userId)
       .then(async () => {
         if (sessionRef.current !== session) return;
-        runningRef.current = true;
-        setRunning(true);
+        // Process is started; terminal becomes "ready" only after GRSH:READY.
+        connectingRef.current = true;
+        setConnecting(true);
         await rpcApi.send(
           `printf 'NODEINFO:%s|%s|%s\\n' "$(hostname)" "$(uname -m)" "$(uname -s)"`
         ).catch(() => {});
       })
       .catch((err: unknown) => {
         if (sessionRef.current !== session) return;
+        connectingRef.current = false;
+        setConnecting(false);
         const msg = err instanceof Error ? err.message : String(err);
         setLines(prev => [...prev, mkLine('meta', `failed: ${msg}`)]);
       });
@@ -191,5 +221,5 @@ export function useShell(): UseShellReturn {
     }
   }, [setInput]);
 
-  return { lines, running, elapsed, input, setInput, connect, disconnect, submit, interrupt, clear, navigateHistory };
+  return { lines, running, connecting, elapsed, input, setInput, connect, disconnect, submit, interrupt, clear, navigateHistory };
 }

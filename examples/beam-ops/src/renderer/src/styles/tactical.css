@@ -1801,8 +1801,14 @@
   letter-spacing: 0.1em;
 }
 
-.shell-status-live { color: var(--accent-green); }
-.shell-status-off  { color: var(--text-muted); }
+.shell-status-live        { color: var(--accent-green); }
+.shell-status-connecting  { color: var(--accent-yellow, #f0c040); animation: status-pulse 1.2s ease-in-out infinite; }
+.shell-status-off         { color: var(--text-muted); }
+
+@keyframes status-pulse {
+  0%, 100% { opacity: 1; }
+  50%       { opacity: 0.4; }
+}
 
 .shell-webhook-row {
   display: flex;

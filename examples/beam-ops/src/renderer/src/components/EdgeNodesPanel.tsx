@@ -151,8 +151,8 @@ export default function EdgeNodesPanel({ workspaceId, map, onNodeFocus }: EdgeNo
           <div className="shell-header-actions">
             <button className="shell-ctrl-btn" onClick={shell.clear} title="Clear (Ctrl+L)">CLR</button>
             <button className="shell-ctrl-btn" onClick={shell.interrupt} title="Interrupt (Ctrl+C)" disabled={!shell.running}>^C</button>
-            <span className={`shell-header-status ${shell.running ? 'shell-status-live' : 'shell-status-off'}`}>
-              {shell.running ? 'LIVE' : 'OFFLINE'}
+            <span className={`shell-header-status ${shell.running ? 'shell-status-live' : shell.connecting ? 'shell-status-connecting' : 'shell-status-off'}`}>
+              {shell.running ? 'LIVE' : shell.connecting ? 'CONNECTING' : 'OFFLINE'}
             </span>
           </div>
         </div>
@@ -179,7 +179,7 @@ export default function EdgeNodesPanel({ workspaceId, map, onNodeFocus }: EdgeNo
                 onChange={e => shell.setInput(e.target.value)}
                 onKeyDown={onKeyDown}
                 disabled={!shell.running}
-                placeholder={!shell.running ? 'connecting…' : ''}
+                placeholder={shell.connecting ? 'waiting for satellite link…' : !shell.running ? 'disconnected' : ''}
                 spellCheck={false}
                 autoComplete="off"
                 autoCorrect="off"

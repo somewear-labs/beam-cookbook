@@ -1,5 +1,5 @@
 import { ipcMain, app } from 'electron';
-import { spawn, ChildProcess } from 'child_process';
+import { spawn, execSync, ChildProcess } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
@@ -51,13 +51,24 @@ function killChild(): void {
   });
 }
 
+function killZombies(): void {
+  try {
+    execSync('pkill -9 -f "bin/rpc server"', { stdio: 'ignore' });
+  } catch {
+    // Nothing matched.
+  }
+}
+
 export function setupEdgeComputeHandlers(): void {
+  killZombies();
+
   ipcMain.handle('edge:load-config', () => loadConfig());
 
   ipcMain.handle('edge:status', () => ({ running: child !== null }));
 
   ipcMain.handle('edge:start', async (event, port: number, workspaceId: number) => {
     killChild();
+    killZombies();
     await pendingDeath;
     const session = ++currentSession;
 

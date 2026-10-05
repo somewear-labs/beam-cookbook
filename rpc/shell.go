@@ -264,9 +264,12 @@ func doConnect(beamURL string, workspace int, targetUserID int64, timeout time.D
 		if c := resp.envelope.GetResponse().GetConnect(); c != nil {
 			printConnectBanner(c)
 		}
+		// Signal to the UI that the terminal is ready.
+		fmt.Println("GRSH:READY")
 	case <-time.After(timeout):
 		log.Printf("[connect] timed out after %s — no response", timeout)
 		fmt.Printf("\r\033[K%s[no response — is the server running?]%s\n\n", colorYellow, colorReset)
+		fmt.Println("GRSH:FAILED")
 	}
 }
 

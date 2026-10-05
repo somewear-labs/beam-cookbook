@@ -199,7 +199,14 @@ export default function PayloadFeed({ workspaceId }: { workspaceId: string | nul
     cleanupRef.current = beamController.tailPayloads((payload) => {
       setPayloads((prev) => {
         const key = `${payload.datagramId}_${payload.channel}`;
-        if (payload.datagramId && payload.channel && prev.some(p => `${p.datagramId}_${p.channel}` === key)) return prev;
+        if (payload.datagramId && payload.channel) {
+          const idx = prev.findIndex(p => `${p.datagramId}_${p.channel}` === key);
+          if (idx !== -1) {
+            const next = [...prev];
+            next[idx] = payload;
+            return next;
+          }
+        }
         return [payload, ...prev].slice(0, MAX_PAYLOADS);
       });
     });
