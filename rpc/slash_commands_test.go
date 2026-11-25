@@ -33,6 +33,24 @@ func TestShellSlashCommandsAreHandledLocally(t *testing.T) {
 	}
 }
 
+func TestDiagnosticsCanBeToggledInShell(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	enabled := false
+	commands := shellSlashCommands{stdout: &stdout, stderr: &stderr, diagnostics: &enabled}
+	for _, command := range []string{"/diagnostics on", "/diagnostics off", "/diagnostics"} {
+		if !commands.handle(command) {
+			t.Fatalf("%s was not handled", command)
+		}
+	}
+	if !enabled || !strings.Contains(stdout.String(), "Diagnostics on.") || !strings.Contains(stdout.String(), "Diagnostics off.") {
+		t.Fatalf("diagnostics = %t, output = %q", enabled, stdout.String())
+	}
+	commands.handle("/diagnostics invalid")
+	if !enabled || !strings.Contains(stderr.String(), "usage: /diagnostics [on|off]") {
+		t.Fatalf("invalid toggle changed setting: %t, %q", enabled, stderr.String())
+	}
+}
+
 func TestDoPingReportsRoundTrip(t *testing.T) {
 	requestSent := make(chan int64, 1)
 	send := func(_ string, workspace int, targetUserID int64, payload string) error {

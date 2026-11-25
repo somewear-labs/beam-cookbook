@@ -19,6 +19,15 @@ func TestBatchProgressDoesNotWriteControlCharacters(t *testing.T) {
 	}
 }
 
+func TestInteractiveProgressStartsWithSpinner(t *testing.T) {
+	var output bytes.Buffer
+	stop := startShellProgress(&output, true, "waiting")
+	stop()
+	if !strings.HasPrefix(output.String(), "⠾⠇ waiting...") {
+		t.Fatalf("missing spinner: %q", output.String())
+	}
+}
+
 type blockedProgressWriter struct {
 	entered chan struct{}
 	release chan struct{}
@@ -26,7 +35,7 @@ type blockedProgressWriter struct {
 }
 
 func (w *blockedProgressWriter) Write(data []byte) (int, error) {
-	if strings.Contains(string(data), "\r  waiting") {
+	if strings.Contains(string(data), "\r⠷⠇ waiting") {
 		w.once.Do(func() { close(w.entered) })
 		<-w.release
 	}

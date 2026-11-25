@@ -22,6 +22,8 @@ const defaultMaxResponse = 200
 
 func runServer(args []string) {
 	fs := flag.NewFlagSet("server", flag.ExitOnError)
+	fs.SetOutput(os.Stdout)
+	listenAddress := fs.String("listen-address", "0.0.0.0", "Webhook bind address; use 127.0.0.1 for local Beam")
 	port := fs.Int("port", 9091, "Port to listen on")
 	maxResponse := fs.Int("max-response", defaultMaxResponse, "Max stdout bytes to return")
 	beamURL := fs.String("beam-url", defaultBeamURL, "Beam API URL for sending responses")
@@ -49,7 +51,7 @@ func runServer(args []string) {
 	fmt.Printf("  Beam workspace: %d\n", workspaceID)
 	fmt.Printf("  Max response : %d bytes\n", *maxResponse)
 
-	if err := http.ListenAndServe(fmt.Sprintf(":%d", *port), mux); err != nil {
+	if err := http.ListenAndServe(net.JoinHostPort(*listenAddress, fmt.Sprint(*port)), mux); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

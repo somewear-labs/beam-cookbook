@@ -12,17 +12,20 @@ func startShellProgress(output io.Writer, interactive bool, label string) func()
 	}
 	started := time.Now()
 	stop, done := make(chan struct{}), make(chan struct{})
-	fmt.Fprintf(output, "  %s...", label)
+	frames := [...]string{"⠾⠇", "⠷⠇", "⠿⠆", "⠿⠅", "⠿⠃", "⠟⠇", "⠻⠇", "⠽⠇"}
+	fmt.Fprintf(output, "%s %s...", frames[0], label)
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
+		frame := 0
 		for {
 			select {
 			case <-stop:
 				return
 			case <-ticker.C:
-				fmt.Fprintf(output, "\r  %s... %.1fs", label, time.Since(started).Seconds())
+				frame = (frame + 1) % len(frames)
+				fmt.Fprintf(output, "\r%s %s... %.1fs", frames[frame], label, time.Since(started).Seconds())
 			}
 		}
 	}()

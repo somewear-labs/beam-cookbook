@@ -13,10 +13,11 @@ import (
 )
 
 type shellSlashCommands struct {
-	stdout io.Writer
-	stderr io.Writer
-	ping   func()
-	script func(string)
+	stdout      io.Writer
+	stderr      io.Writer
+	ping        func()
+	script      func(string)
+	diagnostics *bool
 }
 
 func (c shellSlashCommands) handle(command string) bool {
@@ -35,6 +36,7 @@ func (c shellSlashCommands) handle(command string) bool {
 		fmt.Fprintln(c.stdout, "Grid Remote Shell commands:")
 		fmt.Fprintln(c.stdout, "  /ping                Measure a Grid round trip to the selected target")
 		fmt.Fprintln(c.stdout, "  /script stage|execute|output   Stage scripts, run them, retrieve results")
+		fmt.Fprintln(c.stdout, "  /diagnostics [on|off]  Toggle request and timing details")
 		fmt.Fprintln(c.stdout, "  /help                Show this help")
 		fmt.Fprintln(c.stdout, "  exit, quit           Close the shell")
 	case "/script":
@@ -48,6 +50,27 @@ func (c shellSlashCommands) handle(command string) bool {
 		}
 		if c.ping != nil {
 			c.ping()
+		}
+	case "/diagnostics":
+		if c.diagnostics == nil {
+			fmt.Fprintln(c.stderr, "diagnostics unavailable")
+			return true
+		}
+		switch arguments {
+		case "":
+			*c.diagnostics = !*c.diagnostics
+		case "on":
+			*c.diagnostics = true
+		case "off":
+			*c.diagnostics = false
+		default:
+			fmt.Fprintln(c.stderr, "usage: /diagnostics [on|off]")
+			return true
+		}
+		if *c.diagnostics {
+			fmt.Fprintln(c.stdout, "Diagnostics on.")
+		} else {
+			fmt.Fprintln(c.stdout, "Diagnostics off.")
 		}
 	default:
 		fmt.Fprintf(c.stderr, "unknown Grid Remote Shell command: %s (try /help)\n", name)
