@@ -3,11 +3,9 @@ syntax = "proto3";
 package somewear.rpc;
 option go_package = "somewear/rpc/proto;rpcpb";
 
-// Envelope is the top-level payload carried inside every IPv4Datagram.
 // request_id correlates async responses back to their originating request.
 // namespace must equal EnvelopeNamespace; packets without it are discarded.
-// source_user_id carries the sender's Beam userAccountId so the receiver can
-// reply directly without relying on Beam stamping account.id in the webhook.
+// Sender identity comes from Beam webhook metadata, never these optional fields.
 message Envelope {
   string namespace      = 1;
   uint32 request_id     = 2;
@@ -17,6 +15,7 @@ message Envelope {
   }
   int64 source_user_id  = 5;
   int64 target_user_id  = 6;
+  TransportPolicy transport_policy = 7;
 }
 
 // RpcRequest carries a single method call. Add new methods here as a new oneof field.
@@ -26,6 +25,9 @@ message RpcRequest {
     ConnectRequest   connect   = 2;
     DiscoverRequest  discover  = 3;
     PingRequest      ping      = 4;
+    ScriptStageRequest script_stage = 5;
+    ScriptExecuteRequest script_execute = 6;
+    ScriptOutputRequest script_output = 7;
   }
 }
 
@@ -37,6 +39,9 @@ message RpcResponse {
     ConnectResponse   connect   = 3;
     DiscoverResponse  discover  = 4;
     PingResponse      ping      = 5;
+    ScriptStageResponse script_stage = 6;
+    ScriptExecuteResponse script_execute = 7;
+    ScriptOutputResponse script_output = 8;
   }
 }
 
@@ -102,4 +107,43 @@ message DiscoverResponse {
 
 message RpcError {
   string message = 1;
+}
+
+message ScriptStageRequest {
+  string package_id = 1;
+  string sha256 = 2;
+  string entrypoint = 3;
+}
+
+message ScriptStageResponse {
+  string script_id = 1;
+}
+
+message ScriptExecuteRequest {
+  string script_id = 1;
+  repeated string arguments = 2;
+  uint32 timeout_seconds = 3;
+  string run_id = 4;
+  string sha256 = 5;
+  string entrypoint = 6;
+}
+
+message ScriptExecuteResponse {
+  string run_id = 1;
+  int32 exit_code = 2;
+  bool timed_out = 3;
+}
+
+message ScriptOutputRequest {
+  string run_id = 1;
+}
+
+message ScriptOutputResponse {
+  string run_id = 1;
+  string package_id = 2;
+}
+
+message TransportPolicy {
+  repeated string channels = 1;
+  string delivery_strategy = 2;
 }

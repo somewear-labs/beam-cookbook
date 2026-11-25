@@ -35,6 +35,7 @@ func runServer(args []string) {
 	cwd, _ := os.Getwd()
 	s := &rpcServer{
 		workspaceID: workspaceID,
+		localUserID: fetchSourceUserID(*beamURL),
 		maxResponse: *maxResponse,
 		beamURL:     *beamURL,
 		cwd:         cwd,
@@ -55,6 +56,9 @@ func runServer(args []string) {
 }
 
 type rpcServer struct {
+	localUserID int64
+	scriptRoot  string
+	scriptMu    sync.Mutex
 	workspaceID int
 	maxResponse int
 	beamURL     string
@@ -75,14 +79,22 @@ func (s *rpcServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, _ := io.ReadAll(r.Body)
-	fmt.Printf("POST body: %s\n", body)
+
 	w.WriteHeader(http.StatusOK)
 
 	for _, inbound := range parseWebhookEnvelopes(body) {
 		env := inbound.envelope
 		switch env.Payload.(type) {
 		case *rpcpb.Envelope_Request:
-			s.handleRequest(env, inbound.sourceUserID, inbound.packageSentAt, inbound.receivedAt)
+			if inbound.grid {
+				if inbound.workspaceID != s.workspaceID || validateTransportPolicy(env.TransportPolicy) != nil ||
+					(env.TargetUserId != 0 && env.TargetUserId != s.localUserID) {
+					continue
+				}
+				s.handleRequest(env, inbound.sourceUserID, inbound.packageSentAt, inbound.receivedAt, responseRoute{policy: env.TransportPolicy, datagramID: inbound.datagramID})
+			} else {
+				s.handleRequest(env, inbound.sourceUserID, inbound.packageSentAt, inbound.receivedAt)
+			}
 		case *rpcpb.Envelope_Response:
 			fmt.Printf("[req %d] Received response (ignoring)\n", env.RequestId)
 		default:
@@ -91,25 +103,30 @@ func (s *rpcServer) handleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *rpcServer) handleRequest(env *rpcpb.Envelope, sourceUserID int64, packageSentAt, receivedAt time.Time) {
+func (s *rpcServer) handleRequest(env *rpcpb.Envelope, sourceUserID int64, packageSentAt, receivedAt time.Time, routes ...responseRoute) {
 	req := env.GetRequest()
+	if req == nil {
+		return
+	}
 	switch req.Method.(type) {
+	case *rpcpb.RpcRequest_ScriptStage, *rpcpb.RpcRequest_ScriptExecute, *rpcpb.RpcRequest_ScriptOutput:
+		s.handleScript(env.RequestId, sourceUserID, req, routes...)
 	case *rpcpb.RpcRequest_Exec:
-		s.handleExec(env.RequestId, sourceUserID, req.GetExec())
+		s.handleExec(env.RequestId, sourceUserID, req.GetExec(), routes...)
 	case *rpcpb.RpcRequest_Connect:
-		s.handleConnect(env.RequestId, sourceUserID)
+		s.handleConnect(env.RequestId, sourceUserID, routes...)
 	case *rpcpb.RpcRequest_Discover:
 		if s.acceptDiscovery(sourceUserID, env.RequestId) {
-			go s.handleDiscover(env.RequestId, sourceUserID, req.GetDiscover())
+			go s.handleDiscover(env.RequestId, sourceUserID, req.GetDiscover(), routes...)
 		}
 	case *rpcpb.RpcRequest_Ping:
-		s.handlePing(env.RequestId, sourceUserID, packageSentAt, receivedAt)
+		s.handlePing(env.RequestId, sourceUserID, packageSentAt, receivedAt, routes...)
 	default:
-		s.sendError(env.RequestId, sourceUserID, fmt.Sprintf("unknown method: %T", req.Method))
+		s.sendError(env.RequestId, sourceUserID, fmt.Sprintf("unknown method: %T", req.Method), routes...)
 	}
 }
 
-func (s *rpcServer) handlePing(reqID uint32, targetUserID int64, packageSentAt, receivedAt time.Time) {
+func (s *rpcServer) handlePing(reqID uint32, targetUserID int64, packageSentAt, receivedAt time.Time, routes ...responseRoute) {
 	if receivedAt.IsZero() {
 		receivedAt = time.Now()
 	}
@@ -133,7 +150,7 @@ func (s *rpcServer) handlePing(reqID uint32, targetUserID int64, packageSentAt, 
 		fmt.Fprintln(os.Stderr, "  Failed to marshal ping response:", err)
 		return
 	}
-	if err := sendIPv4To(s.beamURL, s.workspaceID, targetUserID, b64); err != nil {
+	if err := s.sendResponse(targetUserID, b64, routes...); err != nil {
 		fmt.Fprintln(os.Stderr, "  Failed to send ping response:", err)
 	}
 }
@@ -156,7 +173,7 @@ func (s *rpcServer) acceptDiscovery(sourceUserID int64, requestID uint32) bool {
 	return true
 }
 
-func (s *rpcServer) handleDiscover(reqID uint32, targetUserID int64, req *rpcpb.DiscoverRequest) {
+func (s *rpcServer) handleDiscover(reqID uint32, targetUserID int64, req *rpcpb.DiscoverRequest, routes ...responseRoute) {
 	jitter := time.Duration(req.GetResponseJitterMs()) * time.Millisecond
 	if jitter > maxDiscoveryJitter {
 		jitter = maxDiscoveryJitter
@@ -183,14 +200,14 @@ func (s *rpcServer) handleDiscover(reqID uint32, targetUserID int64, req *rpcpb.
 		fmt.Fprintln(os.Stderr, "  Failed to marshal discovery response:", err)
 		return
 	}
-	if err := sendIPv4To(s.beamURL, s.workspaceID, targetUserID, b64); err != nil {
+	if err := s.sendResponse(targetUserID, b64, routes...); err != nil {
 		fmt.Fprintln(os.Stderr, "  Failed to send discovery response:", err)
 		return
 	}
 	fmt.Printf("[req %d] Discovery response sent to account %d\n", reqID, targetUserID)
 }
 
-func (s *rpcServer) handleExec(reqID uint32, targetUserID int64, req *rpcpb.ExecRequest) {
+func (s *rpcServer) handleExec(reqID uint32, targetUserID int64, req *rpcpb.ExecRequest, routes ...responseRoute) {
 	s.cwdMu.Lock()
 	cwd := s.cwd
 	s.cwdMu.Unlock()
@@ -258,7 +275,7 @@ func (s *rpcServer) handleExec(reqID uint32, targetUserID int64, req *rpcpb.Exec
 		fmt.Fprintln(os.Stderr, "  Failed to marshal response:", err)
 		return
 	}
-	if err := sendIPv4To(s.beamURL, s.workspaceID, targetUserID, b64); err != nil {
+	if err := s.sendResponse(targetUserID, b64, routes...); err != nil {
 		fmt.Fprintln(os.Stderr, "  Failed to send response:", err)
 		return
 	}
@@ -278,7 +295,7 @@ func truncateResponse(out []byte, maxBytes int) ([]byte, bool) {
 	return bytes.ToValidUTF8(out, nil), truncated
 }
 
-func (s *rpcServer) handleConnect(reqID uint32, targetUserID int64) {
+func (s *rpcServer) handleConnect(reqID uint32, targetUserID int64, routes ...responseRoute) {
 	hostname, _ := os.Hostname()
 
 	var ips []string
@@ -329,7 +346,7 @@ func (s *rpcServer) handleConnect(reqID uint32, targetUserID int64) {
 		fmt.Fprintln(os.Stderr, "  Failed to marshal connect response:", err)
 		return
 	}
-	if err := sendIPv4To(s.beamURL, s.workspaceID, targetUserID, b64); err != nil {
+	if err := s.sendResponse(targetUserID, b64, routes...); err != nil {
 		fmt.Fprintln(os.Stderr, "  Failed to send connect response:", err)
 	}
 }
@@ -369,7 +386,7 @@ func collectCPUInfo() (arch, model string) {
 	return arch, ""
 }
 
-func (s *rpcServer) sendError(reqID uint32, targetUserID int64, message string) {
+func (s *rpcServer) sendError(reqID uint32, targetUserID int64, message string, routes ...responseRoute) {
 	resp := &rpcpb.Envelope{
 		RequestId: reqID,
 		Payload: &rpcpb.Envelope_Response{
@@ -384,5 +401,5 @@ func (s *rpcServer) sendError(reqID uint32, targetUserID int64, message string) 
 	if err != nil {
 		return
 	}
-	sendIPv4To(s.beamURL, s.workspaceID, targetUserID, b64)
+	s.sendResponse(targetUserID, b64, routes...)
 }

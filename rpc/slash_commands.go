@@ -16,6 +16,7 @@ type shellSlashCommands struct {
 	stdout io.Writer
 	stderr io.Writer
 	ping   func()
+	script func(string)
 }
 
 func (c shellSlashCommands) handle(command string) bool {
@@ -33,8 +34,13 @@ func (c shellSlashCommands) handle(command string) bool {
 		}
 		fmt.Fprintln(c.stdout, "Grid Remote Shell commands:")
 		fmt.Fprintln(c.stdout, "  /ping                Measure a Grid round trip to the selected target")
+		fmt.Fprintln(c.stdout, "  /script stage|execute|output   Stage scripts, run them, retrieve results")
 		fmt.Fprintln(c.stdout, "  /help                Show this help")
 		fmt.Fprintln(c.stdout, "  exit, quit           Close the shell")
+	case "/script":
+		if c.script != nil {
+			c.script(arguments)
+		}
 	case "/ping":
 		if arguments != "" {
 			fmt.Fprintln(c.stderr, "usage: /ping")
@@ -114,7 +120,9 @@ func doPing(
 				fmt.Fprintf(stdout, "  round trip       wall %s · computed %s\n", formatPingDuration(timings.roundTripWall), formatPingDuration(timings.roundTripComputed))
 				fmt.Fprintf(stdout, "  clock offset     %s (%s)\n", formatSignedPingDuration(timings.clockOffset), clockOffsetDirection(timings.clockOffset))
 				requestPackageSentAt := time.Unix(ping.GetClientPackageSendUnixSeconds(), 0)
-				if ping.GetClientPackageSendUnixSeconds() > 0 && ping.GetClientAccountId() > 0 && !inbound.packageSentAt.IsZero() {
+				if inbound.grid {
+					fmt.Fprintf(stdout, "  datagrams        request %s · response %s\n", inbound.inResponseTo, inbound.datagramID)
+				} else if ping.GetClientPackageSendUnixSeconds() > 0 && ping.GetClientAccountId() > 0 && !inbound.packageSentAt.IsZero() {
 					fmt.Fprintf(
 						stdout,
 						"  datagrams        request %s · response %s\n",
