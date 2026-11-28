@@ -140,7 +140,7 @@ func (w *wizard) optionalNode(ctx context.Context, saved *receipt) error {
 	w.o.Serial = nodes[0].Serial
 	return w.provisionNode(ctx, saved)
 }
-func (w *wizard) provisionNode(ctx context.Context, saved *receipt) error {
+func (w *wizard) provisionNode(ctx context.Context, saved *receipt) (provisionErr error) {
 	printSection(w.c.out, "Node setup", "Workspace: "+saved.Workspace)
 	if err := w.resumeNodePreparation(saved); err != nil {
 		return err
@@ -148,7 +148,53 @@ func (w *wizard) provisionNode(ctx context.Context, saved *receipt) error {
 	if err := w.chooseNodeFirmware(); err != nil {
 		return err
 	}
+	if err := w.preflightRecoveryMode(); err != nil {
+		return err
+	}
+	if err := w.requireManualBeamSettings(ctx); err != nil {
+		return err
+	}
 	if err := w.stopDeviceBeam(ctx); err != nil {
+		return err
+	}
+	defer func() {
+		if provisionErr == nil {
+			finishCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			if err := w.enableBeamAutomaticActions(finishCtx, saved.Account); err == nil {
+				cancel()
+				return
+			} else {
+				provisionErr = fmt.Errorf("enable Beam automatic device actions: %w", err)
+			}
+			cancel()
+		}
+		if w.autoSettingsManaged {
+			restoreCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			if err := w.restoreBeamAutoSettings(restoreCtx); err != nil {
+				provisionErr = errors.Join(provisionErr, fmt.Errorf("restore Beam automatic settings: %w", err))
+			}
+			cancel()
+		}
+		if w.autoRegisterManaged {
+			restoreCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			if err := w.restoreBeamAutoRegistration(restoreCtx); err != nil {
+				provisionErr = errors.Join(provisionErr, fmt.Errorf("restore Beam auto-registration: %w", err))
+			}
+			cancel()
+		}
+		if !w.autoConnectManaged {
+			return
+		}
+		restoreCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := w.restoreBeamAutoConnect(restoreCtx); err != nil {
+			provisionErr = errors.Join(provisionErr, fmt.Errorf("restore Beam auto-connect: %w", err))
+		}
+	}()
+	if err := w.disableBeamAutomaticActions(ctx); err != nil {
+		return err
+	}
+	if err := w.exitRecoveryIfRequested(ctx); err != nil {
 		return err
 	}
 	if err := w.confirmStartingState(); err != nil {
@@ -186,6 +232,12 @@ func (w *wizard) provisionNode(ctx context.Context, saved *receipt) error {
 		}); err != nil {
 			return err
 		}
+		if !w.c.nonInteractive {
+			printSection(w.c.out, "Start USB connection", "Beam auto-connect is disabled. Continuing will explicitly connect to the selected Node and may power it on. Keep USB connected.")
+			if err := w.c.confirm("Continue with selected Node USB connection", false); err != nil {
+				return err
+			}
+		}
 		if err := w.task("Connecting locked Node over USB…", "Locked Node USB connection requested", func() error {
 			if err := w.run(ctx, w.o.Beam, "device", "connect", "--usb", w.o.USBPort); err != nil {
 				var network networkState
@@ -199,13 +251,13 @@ func (w *wizard) provisionNode(ctx context.Context, saved *receipt) error {
 			return err
 		}
 		if !w.c.nonInteractive {
-			printSection(w.c.out, "Power on Node", "Use the Node power button to turn it on if it is off. Keep USB connected. The wizard will check the live USB response after you continue.")
-			if err := w.c.confirm("Continue with live Node power check", false); err != nil {
+			printSection(w.c.out, "Power on Node", "Press the Node power button if its light is solid or dark. Continue only when its light is blinking. Keep USB connected.")
+			if err := w.c.confirm("Confirm the Node is on with a blinking light", false); err != nil {
 				return err
 			}
 		}
 		if err := w.task("Waiting for powered-on Node over USB…", "Selected Node answering over USB", func() error {
-			return w.waitLiveNodeReadback(ctx, 45*time.Second)
+			return w.waitLockedUSBResponse(ctx, 45*time.Second)
 		}); err != nil {
 			return err
 		}
@@ -246,6 +298,11 @@ func (w *wizard) provisionNode(ctx context.Context, saved *receipt) error {
 			return fmt.Errorf("device preparation stopped; Beam remains stopped. Fix the reported problem and rerun provision-node: %w", err)
 		}
 		return fmt.Errorf("device preparation stopped before provisioning: %w", err)
+	}
+	if _, err := w.readProvisionStatus(ctx); missingProvisionStatus(err) {
+		return w.provisionNodeWithLiveReadback(ctx, saved)
+	} else if err != nil {
+		return err
 	}
 	if err := w.step(8, 9, "Provision Node"); err != nil {
 		return err
@@ -322,6 +379,7 @@ func (w *wizard) provisionNode(ctx context.Context, saved *receipt) error {
 	if err := os.Remove(filepath.Join(w.o.State, "node-progress.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	w.checkOutboundQueue(ctx)
 	printSuccess(w.c.out, "Node provisioned and verified")
 	return nil
 }
@@ -359,34 +417,109 @@ func (w *wizard) liveNodeReadback(ctx context.Context) error {
 	return nil
 }
 
+type legacyProvisionResult struct {
+	Success         *bool  `json:"success"`
+	Registered      bool   `json:"registered"`
+	MeshKeysApplied *bool  `json:"meshKeysApplied"`
+	Workspace       string `json:"workspaceId"`
+	SettingsSynced  *bool  `json:"workspaceSettingsSynced"`
+	SettingsApplied *bool  `json:"workspaceSettingsApplied"`
+}
+
 func (w *wizard) provisionNodeWithLiveReadback(ctx context.Context, saved *receipt) error {
 	if err := w.task("Checking live Node USB connection…", "Selected Node connected with LineIn settings", func() error {
 		return w.waitLiveNodeReadback(ctx, 30*time.Second)
 	}); err != nil {
 		return fmt.Errorf("Node did not provide live USB settings: %w", err)
 	}
-	w.emit("This Beam build cannot confirm firmware versions, USB lock flag, or mesh key application")
 	if err := w.c.confirm(fmt.Sprintf("Provision Node %s to this host's account %s in workspace %s", w.o.Serial, saved.Account, saved.Workspace), w.o.Yes); err != nil {
 		return err
 	}
-	var result struct {
-		Success         *bool  `json:"success"`
-		Registered      bool   `json:"registered"`
-		MeshKeysApplied *bool  `json:"meshKeysApplied"`
-		Workspace       string `json:"workspaceId"`
-	}
-	if err := w.task("Provisioning Node…", "Beam accepted Node registration", func() error {
+	var result legacyProvisionResult
+	register := func() error {
+		result = legacyProvisionResult{}
 		if err := w.api.request(ctx, "POST", "/api/device/provision", map[string]string{"workspaceId": saved.Workspace}, &result); err != nil {
 			return err
 		}
-		if !result.Registered || result.Workspace != saved.Workspace || result.Success != nil && !*result.Success || result.MeshKeysApplied != nil && !*result.MeshKeysApplied {
-			return errors.New("Beam did not confirm registration; inspect Node status before retrying")
+		if !result.Registered || result.Workspace != saved.Workspace {
+			return errors.New("Beam did not confirm registration to the selected workspace; inspect Node status before retrying")
 		}
 		return nil
+	}
+	if err := w.task("Provisioning Node…", "Beam accepted Node registration", register); err != nil {
+		return err
+	}
+	if result.MeshKeysApplied == nil || !*result.MeshKeysApplied {
+		w.emit("Registration accepted; waiting for the traffic key report before retrying")
+		if err := w.task("Waiting for Node reports to settle…", "Node reports settled", func() error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(5 * time.Second):
+				return w.waitLiveNodeReadback(ctx, 30*time.Second)
+			}
+		}); err != nil {
+			return fmt.Errorf("registration was accepted, but the Node did not return before retry: %w", err)
+		}
+		if err := w.task("Retrying traffic key application…", "Traffic key retry accepted", register); err != nil {
+			return err
+		}
+		if result.MeshKeysApplied == nil || !*result.MeshKeysApplied {
+			return fmt.Errorf("registration was accepted, but the traffic key remains %s; inspect the Node before retrying", provisionFlag(result.MeshKeysApplied))
+		}
+	}
+	if err := w.task("Checking Node USB connection after registration…", "Selected Node remains connected", func() error {
+		return w.waitLiveNodeReadback(ctx, 45*time.Second)
 	}); err != nil {
 		return err
 	}
-	if err := w.task("Checking Node USB connection after registration…", "Selected Node remains connected", func() error {
+	if err := w.verifyLegacyAccountReadback(ctx, saved); err != nil {
+		return err
+	}
+	if err := w.enableBeamAutoSettingsForProvision(ctx); err != nil {
+		return err
+	}
+	if err := w.stopDeviceBeam(ctx); err != nil {
+		return err
+	}
+	if err := w.startDeviceBeam(ctx, saved.Account); err != nil {
+		return err
+	}
+	if err := w.run(ctx, w.o.Beam, "device", "connect", "--usb", w.o.USBPort); err != nil {
+		return fmt.Errorf("reconnect Node for workspace settings: %w", err)
+	}
+	if err := w.waitLiveNodeReadback(ctx, 45*time.Second); err != nil {
+		return fmt.Errorf("Node did not return for workspace settings: %w", err)
+	}
+	if err := w.task("Applying workspace settings…", "Beam accepted workspace settings", register); err != nil {
+		return err
+	}
+	complete := func() bool {
+		return (result.Success == nil || *result.Success) &&
+			(result.MeshKeysApplied == nil || *result.MeshKeysApplied) &&
+			(result.SettingsSynced == nil || *result.SettingsSynced) &&
+			(result.SettingsApplied == nil || *result.SettingsApplied)
+	}
+	if !complete() {
+		w.emit(fmt.Sprintf("Registration accepted; Beam reported incomplete tasks: traffic key=%s, workspace sync=%s, settings apply=%s", provisionFlag(result.MeshKeysApplied), provisionFlag(result.SettingsSynced), provisionFlag(result.SettingsApplied)))
+		if err := w.task("Waiting for Node reports to settle…", "Node reports settled", func() error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(5 * time.Second):
+				return w.waitLiveNodeReadback(ctx, 30*time.Second)
+			}
+		}); err != nil {
+			return fmt.Errorf("registration was accepted, but the Node did not return before retry: %w", err)
+		}
+		if err := w.task("Retrying incomplete Node setup…", "Beam accepted Node setup retry", register); err != nil {
+			return err
+		}
+		if !complete() {
+			return fmt.Errorf("registration was accepted, but Beam still reports incomplete setup: traffic key=%s, workspace sync=%s, settings apply=%s; inspect Beam and Node before retrying", provisionFlag(result.MeshKeysApplied), provisionFlag(result.SettingsSynced), provisionFlag(result.SettingsApplied))
+		}
+	}
+	if err := w.task("Checking live workspace settings…", "Selected Node reports live workspace settings", func() error {
 		return w.waitLiveNodeReadback(ctx, 45*time.Second)
 	}); err != nil {
 		return err
@@ -403,20 +536,143 @@ func (w *wizard) provisionNodeWithLiveReadback(ctx context.Context, saved *recei
 	if err := os.Remove(filepath.Join(w.o.State, "node-progress.json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	printSuccess(w.c.out, "Node registration accepted; firmware and mesh key readback unavailable in this Beam build")
+	w.checkOutboundQueue(ctx)
+	printSuccess(w.c.out, "Node registration and workspace settings verified")
 	return nil
+}
+
+func (w *wizard) verifyLegacyAccountReadback(ctx context.Context, saved *receipt) error {
+	readback := func() (bool, error) {
+		var confirmed bool
+		err := w.task("Reading Node account report…", "Node account report read", func() error {
+			confirmed = w.legacyProvisionReadback(ctx, saved)
+			return nil
+		})
+		return confirmed, err
+	}
+	confirmed, err := readback()
+	if err != nil {
+		return err
+	}
+	if !confirmed {
+		w.emit("Node account report is stale; reconnecting USB for a fresh readback")
+		if err := w.run(ctx, w.o.Beam, "device", "disconnect"); err != nil {
+			return fmt.Errorf("disconnect Node after registration: %w", err)
+		}
+		if err := w.run(ctx, w.o.Beam, "device", "connect", "--usb", w.o.USBPort); err != nil {
+			return fmt.Errorf("reconnect Node after registration: %w", err)
+		}
+		if err := w.waitLiveNodeReadback(ctx, 45*time.Second); err != nil {
+			return fmt.Errorf("Node registration was accepted but USB readback did not recover: %w", err)
+		}
+	}
+	confirmed, err = readback()
+	if err != nil {
+		return err
+	}
+	if !confirmed {
+		w.emit("Node account report is still stale; restarting Beam for a fresh readback")
+		if err := w.stopDeviceBeam(ctx); err != nil {
+			return err
+		}
+		if err := w.startDeviceBeam(ctx, saved.Account); err != nil {
+			return err
+		}
+		if err := w.run(ctx, w.o.Beam, "device", "connect", "--usb", w.o.USBPort); err != nil {
+			return fmt.Errorf("reconnect Node after registration: %w", err)
+		}
+		if err := w.waitLiveNodeReadback(ctx, 45*time.Second); err != nil {
+			return fmt.Errorf("Node registration was accepted but USB readback did not recover: %w", err)
+		}
+		confirmed, err = readback()
+		if err != nil {
+			return err
+		}
+		if !confirmed {
+			return errors.New("Node registration was accepted but its account readback is unconfirmed after restarting Beam; inspect the Node before using radio")
+		}
+	}
+	return nil
+}
+
+func provisionFlag(value *bool) string {
+	if value == nil {
+		return "unconfirmed"
+	}
+	if *value {
+		return "complete"
+	}
+	return "failed"
+}
+
+func (w *wizard) checkOutboundQueue(ctx context.Context) {
+	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := w.api.request(probe, "GET", "/api/queue", nil, nil); err != nil {
+		w.emit("Radio preflight: Beam outbound queue is unreadable (" + err.Error() + "); queued sends may stall. Inspect the Beam queue before testing radio.")
+	}
 }
 
 func (w *wizard) waitLiveNodeReadback(ctx context.Context, timeout time.Duration) error {
 	ready, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	var last error
+	var lastReconnect time.Time
 	err := waitFor(ready, time.Second, func() (bool, error) {
 		last = w.liveNodeReadback(ready)
 		if errors.Is(last, errWrongNode) {
 			return false, last
 		}
+		if last != nil && time.Since(lastReconnect) >= 3*time.Second {
+			var network networkState
+			if err := w.api.request(ready, "GET", "/api/device/network", nil, &network); err == nil && network.ConnectionState != "Connected" {
+				serial, port, err := w.selectedNormalUSBPort(ready)
+				if err == nil {
+					if serial != w.o.Serial || port != w.o.USBPort {
+						return false, fmt.Errorf("%w: USB Node changed during reconnect", errWrongNode)
+					}
+					lastReconnect = time.Now()
+					_ = w.api.request(ready, "POST", "/api/device/connect", map[string]string{"port": port}, nil)
+				}
+			}
+		}
 		return last == nil, nil
+	})
+	if err != nil {
+		return fmt.Errorf("%v: %w", last, err)
+	}
+	return nil
+}
+
+func (w *wizard) waitLockedUSBResponse(ctx context.Context, timeout time.Duration) error {
+	ready, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	var last error
+	var lastConnect time.Time
+	err := waitFor(ready, time.Second, func() (bool, error) {
+		last = w.liveNodeReadback(ready)
+		if last == nil || errors.Is(last, errWrongNode) {
+			return last == nil, last
+		}
+		var network networkState
+		if err := w.api.request(ready, "GET", "/api/device/network", nil, &network); err == nil {
+			if network.ConnectionState == "Connected" && network.Serial != "" && network.Serial != w.o.Serial {
+				return false, fmt.Errorf("%w: Beam connected to %s", errWrongNode, network.Serial)
+			}
+			if (network.ConnectionState != "Connected" || network.Serial == "" || network.Serial == w.o.Serial) && time.Since(lastConnect) >= 5*time.Second {
+				lastConnect = time.Now()
+				if network.ConnectionState == "Connected" {
+					if err := w.api.request(ready, "POST", "/api/device/disconnect", nil, nil); err != nil {
+						last = fmt.Errorf("USB disconnect failed: %w", err)
+						return false, nil
+					}
+				}
+				if err := w.api.request(ready, "POST", "/api/device/connect", map[string]string{"port": w.o.USBPort}, nil); err != nil {
+					last = fmt.Errorf("USB reconnect failed: %w", err)
+				}
+			}
+		}
+		return false, nil
 	})
 	if err != nil {
 		return fmt.Errorf("%v: %w", last, err)
@@ -463,6 +719,72 @@ func (w *wizard) chooseNodeFirmware() error {
 		return errors.New("provide a firmware manifest path")
 	}
 	w.o.FirmwareManifest = manifest
+	return nil
+}
+
+func (w *wizard) preflightRecoveryMode() error {
+	if w.o.HardwareFlavor != "" {
+		return nil
+	}
+	probe := w.recoveryProbe
+	if probe == nil {
+		probe = func() bool {
+			_, err := soleDFUPort(w.o.Serial)
+			return err == nil
+		}
+	}
+	if !probe() {
+		return nil
+	}
+	if w.o.FirmwareManifest != "" {
+		return errors.New("Node is already in USB recovery; hardware cannot be identified there. Rerun with --hardware-flavor pc02 or pc04 only if its hardware is known, or reconnect it off in normal USB mode for inspection")
+	}
+	if w.c.nonInteractive {
+		return errors.New("Node is in USB recovery; exit bootloader before non-interactive provisioning")
+	}
+	printSection(w.c.out, "USB recovery", "The Node is in bootloader mode, and firmware update was skipped.")
+	exit, err := w.c.yesNo("Exit bootloader and continue without DFU?", true)
+	if err != nil {
+		return err
+	}
+	if !exit {
+		return errors.New("Node remains in USB recovery; choose DFU or exit bootloader before provisioning")
+	}
+	w.exitRecoveryRequested = true
+	return nil
+}
+
+func (w *wizard) exitRecoveryIfRequested(ctx context.Context) error {
+	if !w.exitRecoveryRequested {
+		return nil
+	}
+	if !w.beamPaused {
+		return errors.New("Beam must be stopped before leaving USB recovery")
+	}
+	port, err := w.selectedDFUPort()
+	if err != nil {
+		return err
+	}
+	newtmgr, err := w.selectedNewtmgr()
+	if err != nil {
+		return err
+	}
+	if err := w.task("Resetting Node out of USB recovery…", "Node reset out of USB recovery", func() error {
+		return w.run(ctx, newtmgr, "--conntype", "serial", "--connstring", port, "reset")
+	}); err != nil {
+		return err
+	}
+	if err := w.task("Waiting for normal Node USB port…", "Normal Node USB port ready", func() error {
+		serial, port, err := w.selectedNormalUSBPort(ctx)
+		if err == nil {
+			w.o.Serial = serial
+			w.o.USBPort = port
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	w.exitRecoveryRequested = false
 	return nil
 }
 
@@ -631,16 +953,34 @@ func missingProvisionStatus(err error) bool {
 }
 
 func (w *wizard) legacyProvisionReadback(ctx context.Context, saved *receipt) bool {
-	if w.assertNode(ctx) != nil || w.verifyPreparedNode(ctx) != nil {
+	if w.liveNodeReadback(ctx) != nil {
 		return false
 	}
 	report, err := w.output(ctx, w.o.Beam, "device", "info")
-	if err != nil {
+	if err == nil {
+		clean := ansiEscape.ReplaceAllString(string(report), "")
+		rows := accountIDRow.FindAllStringSubmatch(clean, -1)
+		if strings.Contains(clean, w.o.Serial) && len(rows) == 1 && rows[0][1] == saved.Account {
+			return true
+		}
+	}
+	var network networkState
+	if err := w.api.request(ctx, "GET", "/api/device/network", nil, &network); err != nil {
 		return false
 	}
-	clean := ansiEscape.ReplaceAllString(string(report), "")
-	rows := accountIDRow.FindAllStringSubmatch(clean, -1)
-	return len(rows) == 1 && rows[0][1] == saved.Account && strings.Contains(clean, w.o.Serial)
+	if network.Serial != w.o.Serial || network.ConnectionState != "Connected" {
+		return false
+	}
+	matches := 0
+	for _, device := range network.WorkspaceDevices {
+		if device.Serial == w.o.Serial {
+			matches++
+			if device.UserAccountID != saved.Account {
+				return false
+			}
+		}
+	}
+	return matches == 1
 }
 func loadSetup(state string) (receipt, error) {
 	var saved receipt

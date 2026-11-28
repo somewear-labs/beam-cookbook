@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -46,7 +47,7 @@ func printWrapped(out io.Writer, text, indent string) {
 		return
 	}
 	width := 78 - len(indent)
-	if file, ok := out.(*os.File); ok && terminalOutput(out) {
+	if file, ok := out.(interface{ Fd() uintptr }); ok && terminalOutput(out) {
 		if columns, _, err := term.GetSize(file.Fd()); err == nil && columns > 20 && columns < width {
 			width = columns - len(indent)
 		}
@@ -64,27 +65,33 @@ func printWrapped(out io.Writer, text, indent string) {
 
 func (w *wizard) step(index, total int, title string) error {
 	if index > 1 && !w.o.AutoProgress && !w.o.Yes && !w.c.nonInteractive {
-		answer, err := w.c.ask("Continue to " + title + "? [Enter, or q to stop]")
-		if err != nil {
+		answer, err := w.c.choose("Continue to "+title+"?", []choice{
+			{"Continue", "continue"},
+			{"Cancel", "cancel"},
+		}, "continue")
+		if err != nil && !errors.Is(err, huh.ErrUserAborted) {
 			return err
 		}
-		if answer != "" {
+		if answer != "continue" {
 			return fmt.Errorf("stopped before %s; rerun the wizard to continue", title)
 		}
 	}
 	printSection(w.c.out, fmt.Sprintf("Step %d of %d: %s", index, total, title))
-	w.logEvent(fmt.Sprintf("Step %d of %d: %s", index, total, title))
+	w.logEvent("INFO", fmt.Sprintf("step: entered; index=%d; total=%d; title=%s", index, total, title))
 	return nil
 }
 
-func (w *wizard) logEvent(message string) {
+func (w *wizard) logEvent(level, message string) {
 	if w.sessionLog != nil {
-		fmt.Fprintf(w.sessionLog, "%s %s\n", time.Now().UTC().Format(time.RFC3339), message)
+		fmt.Fprint(w.sessionLog, diagnosticLine(level, "Wizard", message))
+	}
+	if w.c != nil && w.c.ctx != nil {
+		diagnosticRecord(w.c.ctx, level, "Wizard", message)
 	}
 }
 
 func terminalOutput(out io.Writer) bool {
-	file, ok := out.(*os.File)
+	file, ok := out.(interface{ Fd() uintptr })
 	return ok && term.IsTerminal(file.Fd()) && os.Getenv("TERM") != "dumb"
 }
 
@@ -92,19 +99,20 @@ func (c *console) formsEnabled() bool {
 	return !c.nonInteractive && c.terminalInput != nil && terminalOutput(c.out)
 }
 
-func (c *console) newForm(field huh.Field) *huh.Form {
+func (c *console) newForm(field huh.Field, options ...tea.ProgramOption) *huh.Form {
 	theme := huh.ThemeBase()
 	plain := lipgloss.NewStyle()
 	theme.Form.Base, theme.Group.Base = plain, plain
 	theme.Focused.Base, theme.Blurred.Base = plain, plain
 	theme.Focused.Card, theme.Blurred.Card = plain, plain
 	theme.Focused.SelectSelector = plain.SetString("❯ ")
-	theme.Focused.FocusedButton = plain.Underline(true).Bold(true).MarginRight(2)
-	theme.Focused.BlurredButton = plain.MarginRight(2)
+	theme.Focused.FocusedButton = plain.Bold(true).MarginRight(2).Transform(func(label string) string { return "❯ " + label })
+	theme.Focused.BlurredButton = plain.PaddingLeft(2).MarginRight(2)
 	theme.Focused.Title = plain.Bold(true)
 	theme.Blurred.Title = plain
-	form := huh.NewForm(huh.NewGroup(field)).WithProgramOptions(tea.WithoutSignalHandler()).WithTheme(theme).WithInput(c.terminalInput).WithOutput(c.out).WithWidth(76)
-	if file, ok := c.out.(*os.File); ok {
+	options = append(options, tea.WithoutSignalHandler())
+	form := huh.NewForm(huh.NewGroup(field)).WithProgramOptions(options...).WithTheme(theme).WithInput(terminalKeyReader{c.terminalInput}).WithOutput(c.out).WithWidth(76)
+	if file, ok := c.out.(interface{ Fd() uintptr }); ok {
 		if width, _, err := term.GetSize(file.Fd()); err == nil && width > 0 && width < 76 {
 			form.WithWidth(width)
 		}
@@ -113,6 +121,33 @@ func (c *console) newForm(field huh.Field) *huh.Form {
 }
 
 func (c *console) form(field huh.Field) error { return c.newForm(field).RunWithContext(c.context()) }
+
+func (c *console) binaryForm(title, left, right string, selected *bool, keys *huh.KeyMap) error {
+	field := huh.NewConfirm().Title(title).Affirmative(left).Negative(right).Value(selected).WithButtonAlignment(lipgloss.Left)
+	keys.Confirm.Toggle.SetHelp("←/→", "move")
+	keys.Confirm.Submit.SetHelp("enter", "select")
+	directionalKeys := tea.WithFilter(func(_ tea.Model, msg tea.Msg) tea.Msg {
+		key, ok := msg.(tea.KeyMsg)
+		if !ok {
+			return msg
+		}
+		switch key.String() {
+		case "left", "h":
+			if *selected {
+				return nil
+			}
+			return tea.KeyMsg{Type: tea.KeyLeft}
+		case "right", "l":
+			if !*selected {
+				return nil
+			}
+			return tea.KeyMsg{Type: tea.KeyRight}
+		default:
+			return msg
+		}
+	})
+	return c.newForm(field, directionalKeys).WithKeyMap(keys).RunWithContext(c.context())
+}
 
 func resultLine(out io.Writer, text string, failed bool) string {
 	marker := "OK "
@@ -195,12 +230,12 @@ func (w *wizard) task(active, completed string, work func() error) error {
 		return work()
 	}
 	start := time.Now()
-	w.logEvent("Started: " + active)
+	w.logEvent("DEBUG", "task: start; action="+active)
 	err := w.c.task(active, completed, work)
 	if err != nil {
-		w.logEvent(fmt.Sprintf("Failed: %s (%s): %v", active, time.Since(start).Truncate(time.Millisecond), err))
+		w.logEvent("ERROR", fmt.Sprintf("task: failed; action=%s; duration=%s; error=%v", active, time.Since(start).Truncate(time.Millisecond), err))
 	} else {
-		w.logEvent(fmt.Sprintf("Completed: %s (%s)", completed, time.Since(start).Truncate(time.Millisecond)))
+		w.logEvent("INFO", fmt.Sprintf("task: complete; action=%s; duration=%s", completed, time.Since(start).Truncate(time.Millisecond)))
 	}
 	return err
 }
@@ -225,19 +260,31 @@ func (c *console) choose(title string, choices []choice, initial string) (string
 		selected = choices[0].value
 	}
 	if c.formsEnabled() {
+		keys := huh.NewDefaultKeyMap()
+		keys.Quit.SetKeys("ctrl+c", "q")
+		keys.Quit.SetHelp("q", "cancel")
+		fmt.Fprintln(c.out)
+		if len(choices) == 2 {
+			left := selected == choices[0].value
+			keys.Confirm.Accept.SetEnabled(false)
+			keys.Confirm.Reject.SetEnabled(false)
+			if err := c.binaryForm(title, choices[0].label, choices[1].label, &left, keys); err != nil {
+				return "", fmt.Errorf("selection cancelled: %w", err)
+			}
+			if left {
+				return choices[0].value, nil
+			}
+			return choices[1].value, nil
+		}
 		options := make([]huh.Option[string], len(choices))
 		for index, item := range choices {
 			options[index] = huh.NewOption(item.label, item.value)
 		}
-		field := huh.NewSelect[string]().Title(title).Description("q cancels selection.").Options(options...).Value(&selected)
-		keys := huh.NewDefaultKeyMap()
-		keys.Quit.SetKeys("ctrl+c", "q")
-		keys.Quit.SetHelp("q", "cancel")
+		field := huh.NewSelect[string]().Title(title).Options(options...).Value(&selected)
 		keys.Select.Filter.SetEnabled(false)
 		keys.Select.Up.SetHelp("↑/k", "up")
 		keys.Select.Down.SetHelp("↓/j", "down")
 		keys.Select.Submit.SetHelp("enter", "select")
-		fmt.Fprintln(c.out)
 		if err := c.newForm(field).WithKeyMap(keys).RunWithContext(c.context()); err != nil {
 			return "", fmt.Errorf("selection cancelled: %w", err)
 		}
@@ -247,7 +294,7 @@ func (c *console) choose(title string, choices []choice, initial string) (string
 	for index, item := range choices {
 		printStatus(c.out, fmt.Sprintf("%d. %s", index+1, item.label))
 	}
-	answer, err := c.ask("Choose a number or value (Enter keeps " + selected + ", q cancels)")
+	answer, err := c.ask("Choose a number or value (Enter keeps " + selected + ")")
 	if err != nil {
 		return "", err
 	}

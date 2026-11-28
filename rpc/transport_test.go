@@ -38,7 +38,7 @@ func TestGridSenderUsesDeclaredTransportAndAddress(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if fmt.Sprint(body["channels"]) != "[Radio]" || body["deliveryStrategy"] != "BestEffort" || body["targetUserId"] != "390731" {
+		if fmt.Sprint(body["channels"]) != "[Radio]" || body["deliveryStrategy"] != "BestEffort" || body["targetUserId"] != "390731" || body["compression"] != "Zstd" {
 			t.Errorf("incorrect transport/address: %v", body)
 		}
 		env, err := unmarshalEnvelope(body["data"].(string))
@@ -74,7 +74,7 @@ func TestGridResponsesHonorRequestPolicy(t *testing.T) {
 				}
 				var body map[string]any
 				json.NewDecoder(r.Body).Decode(&body)
-				if fmt.Sprint(body["channels"]) != "[Radio]" || body["deliveryStrategy"] != "BestEffort" || body["targetUserId"] != "383682" {
+				if fmt.Sprint(body["channels"]) != "[Radio]" || body["deliveryStrategy"] != "BestEffort" || body["targetUserId"] != "383682" || body["compression"] != "Zstd" {
 					t.Errorf("response changed policy: %v", body)
 				}
 				correlation, _ := body["inResponseTo"].(map[string]any)

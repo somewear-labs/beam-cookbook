@@ -92,7 +92,7 @@ func sendGridDatagram(beamURL string, target int64, payload string, route respon
 	if err := validateTransportPolicy(route.policy); err != nil {
 		return err
 	}
-	request := map[string]any{"data": payload, "deliveryStrategy": route.policy.DeliveryStrategy}
+	request := map[string]any{"data": payload, "deliveryStrategy": route.policy.DeliveryStrategy, "compression": "Zstd"}
 	if target != 0 {
 		request["targetUserId"] = strconv.FormatInt(target, 10)
 	}

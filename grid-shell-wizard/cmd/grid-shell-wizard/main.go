@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/charmbracelet/huh"
-	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/term"
 )
 
@@ -29,17 +28,19 @@ const usage = `Grid Remote Shell Setup
   grid-rpc [--state DIR] [RPC arguments...]
 
 Setup and management:
+  grid-shell-wizard version | --version | -v
   grid-shell-wizard setup --role remote
   grid-shell-wizard setup --role operator --backup
   grid-shell-wizard setup --role operator --beam /path/to/beam --rpc /path/to/rpc
   grid-shell-wizard upgrade [--check] [--yes]
+  grid-shell-wizard uninstall [--dry-run] [--wizard-only | --purge] [--yes]
   grid-shell-wizard connect
   grid-shell-wizard dfu-node [--serial NODE_SERIAL] [--check]
   grid-shell-wizard provision-node [--serial NODE_SERIAL]
   grid-shell-wizard backup
 
-Run without arguments for guided setup. Each computer needs its own Beam identity
-in the same workspace. A Node is optional and adds radio transport.
+Run without arguments to open the interactive menu. Each computer needs its own
+Beam identity in the same workspace. A Node is optional and adds radio transport.
 
 Remote: Linux with a user systemd session.
 Operator: Linux or macOS.
@@ -83,7 +84,7 @@ type receipt struct {
 	RadioVerified    bool   `json:"radioVerified"`
 }
 type console struct {
-	terminalInput  io.Reader
+	terminalInput  *os.File
 	ctx            context.Context
 	input          *bufio.Reader
 	out            io.Writer
@@ -128,7 +129,7 @@ func (c *console) yesNo(label string, defaultYes bool) (bool, error) {
 	if c.formsEnabled() {
 		value := defaultYes
 		fmt.Fprintln(c.out)
-		err := c.form(huh.NewConfirm().Title(label).Affirmative("Yes").Negative("No").Value(&value).WithButtonAlignment(lipgloss.Left))
+		err := c.binaryForm(label, "Yes", "No", &value, huh.NewDefaultKeyMap())
 		if err != nil {
 			return false, fmt.Errorf("input cancelled: %w", err)
 		}
@@ -161,7 +162,7 @@ func (c *console) yesSkip(label string) (bool, error) {
 	if c.formsEnabled() {
 		update := false
 		fmt.Fprintln(c.out)
-		if err := c.form(huh.NewConfirm().Title(label).Affirmative("Yes").Negative("Skip").Value(&update).WithButtonAlignment(lipgloss.Left)); err != nil {
+		if err := c.binaryForm(label, "Yes", "Skip", &update, huh.NewDefaultKeyMap()); err != nil {
 			return false, fmt.Errorf("input cancelled: %w", err)
 		}
 		return update, nil
@@ -197,10 +198,7 @@ func (c *console) confirm(label string, yes bool) error {
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := executeEntrypoint(ctx, os.Args[0], os.Args[1:], os.Stdin, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
-		printSection(os.Stderr, "Unable to continue", err.Error())
-		os.Exit(1)
-	}
+	os.Exit(runLoggedWizard(ctx, os.Args[0], os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 func execute(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
 	home, err := os.UserHomeDir()
@@ -213,26 +211,77 @@ func execute(ctx context.Context, args []string, in io.Reader, out io.Writer) er
 		c.terminalInput = file
 	}
 	if len(args) == 0 {
-		args = []string{"setup"}
+		if !c.formsEnabled() {
+			fmt.Fprint(out, usage)
+			return nil
+		}
+		selection, err := c.choose("Grid Shell Wizard", []choice{
+			{"Set up Grid Shell (operator or remote)", "setup"},
+			{"Connect to a remote shell", "connect"},
+			{"Provision a Node", "provision-node"},
+			{"Upgrade Beam and Grid Shell", "upgrade"},
+			{"Back up this installation", "backup"},
+			{"Uninstall", "uninstall"},
+			{"Show versions", "version"},
+			{"Help", "help"},
+			{"Exit", "exit"},
+		}, "setup")
+		if errors.Is(err, huh.ErrUserAborted) || selection == "exit" {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		diagnosticRecord(ctx, "INFO", "Wizard", "execute: selected menu command; command="+selection)
+		args = []string{selection}
 	}
 	if args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		fmt.Fprint(out, usage)
 		return nil
 	}
+	if args[0] == "version" || args[0] == "--version" || args[0] == "-v" {
+		if len(args) != 1 {
+			return errors.New("version does not take arguments")
+		}
+		version, err := programVersion()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "grid-shell-wizard", displayProgramVersion(version))
+		fmt.Fprintln(out, "Beam", installedBeamVersion(ctx, home, defaultState))
+		return nil
+	}
 	if args[0] == "upgrade" || args[0] == "update" {
 		return executeUpgrade(ctx, args[1:], defaultState, c)
+	}
+	if args[0] == "uninstall" {
+		return executeUninstall(ctx, args[1:], home, defaultState, c)
 	}
 	if args[0] == "backup" {
 		f := flag.NewFlagSet("backup", flag.ContinueOnError)
 		f.SetOutput(out)
 		state := f.String("state", defaultState, "Existing shell setup state directory")
-		beam := f.String("beam", defaultBeam(home), "Beam launcher to back up")
-		rpc := f.String("rpc", filepath.Join(home, ".local", "bin", "rpc"), "RPC command to back up")
+		beam := f.String("beam", "", "Beam launcher to back up; defaults to the saved setup")
+		rpc := f.String("rpc", "", "RPC command to back up; defaults to the saved setup")
 		if err := f.Parse(args[1:]); err != nil {
 			return err
 		}
 		if f.NArg() != 0 {
 			return errors.New("unexpected arguments")
+		}
+		if saved, err := loadSetup(*state); err == nil {
+			if *beam == "" {
+				*beam = saved.Beam
+			}
+			if *rpc == "" {
+				*rpc = saved.RPC
+			}
+		}
+		if *beam == "" {
+			*beam = defaultBeam(home)
+		}
+		if *rpc == "" {
+			*rpc = filepath.Join(home, ".local", "bin", "rpc")
 		}
 		api, _ := newAPI("http://127.0.0.1:9091")
 		path, err := backupInstallation(ctx, *state, *beam, *rpc, home, api)
@@ -323,7 +372,14 @@ func execute(ctx context.Context, args []string, in io.Reader, out io.Writer) er
 	}
 	c.nonInteractive = o.NonInteractive
 	if o.Role == "" {
-		value, err := c.choose("Which computer are you setting up?", []choice{{"Operator — connect to a remote shell", "operator"}, {"Remote — accept shell connections", "remote"}}, "operator")
+		value, err := c.choose("Which computer are you setting up?", []choice{
+			{"Operator — connect to a remote shell", "operator"},
+			{"Remote — accept shell connections", "remote"},
+			{"Cancel", "cancel"},
+		}, "operator")
+		if errors.Is(err, huh.ErrUserAborted) || value == "cancel" {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -441,10 +497,34 @@ func execute(ctx context.Context, args []string, in io.Reader, out io.Writer) er
 type commandRunner func(context.Context, string, ...string) error
 
 func captureWizardCommand(ctx context.Context, state, name string, args ...string) ([]byte, error) {
+	started := time.Now()
+	label := filepath.Base(name)
+	if len(args) > 0 {
+		label += " " + strings.Join(args[:min(len(args), 3)], " ")
+	}
+	diagnosticRecord(ctx, "DEBUG", "Command", "captureWizardCommand: start; command="+label)
 	command := exec.CommandContext(ctx, name, args...)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	output, err := command.Output()
+	level := "DEBUG"
+	result := "complete"
+	if err != nil {
+		level = "ERROR"
+		result = "failed"
+	}
+	message := fmt.Sprintf("captureWizardCommand: %s; command=%s; duration=%s; stdoutBytes=%d; stderrBytes=%d", result, label, time.Since(started).Truncate(time.Millisecond), len(output), stderr.Len())
+	if err != nil {
+		message += "; error=" + err.Error()
+	}
+	diagnosticRecord(ctx, level, "Command", message)
+	if stderr.Len() > 0 {
+		detail := stderr.String()
+		if len(detail) > 4096 {
+			detail = detail[:4096]
+		}
+		diagnosticRecord(ctx, level, "Command", "captureWizardCommand: stderr; command="+label+"; text="+detail)
+	}
 	log := filepath.Join(state, "last-command.log")
 	contents := append(append([]byte(nil), output...), stderr.Bytes()...)
 	if logErr := atomicWrite(log, contents, 0600); logErr != nil {

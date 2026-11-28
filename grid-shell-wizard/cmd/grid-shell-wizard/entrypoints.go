@@ -59,9 +59,14 @@ func executeEntrypointWithRunners(ctx context.Context, program string, args []st
 }
 
 func executeShell(ctx context.Context, name string, args []string, defaultState string, out io.Writer, connect shellConnector, run commandRunner) error {
+	if len(args) == 1 && args[0] == "version" {
+		args = []string{"--version"}
+	}
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	f.SetOutput(out)
 	state := f.String("state", defaultState, "Setup state directory")
+	version := f.Bool("version", false, "Print the launcher and installed RPC versions")
+	f.BoolVar(version, "v", false, "Alias for --version")
 	var selection connectOptions
 	f.StringVar(&selection.Channels, "channels", "", "Optional channels: radio, cellular, satellite, lan; default is Beam selection")
 	f.StringVar(&selection.Delivery, "delivery", "", "Optional delivery: auto, reliable, best-effort; default is RPC auto")
@@ -72,6 +77,24 @@ func executeShell(ctx context.Context, name string, args []string, defaultState 
 	}
 	if f.NArg() != 0 {
 		return errors.New("unexpected arguments")
+	}
+	if *version {
+		current, err := programVersion()
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "grid-shell", displayProgramVersion(current))
+		rpcVersion := "unavailable"
+		if saved, err := loadSetup(*state); err == nil && saved.RPC != "" {
+			rpcVersion = strings.TrimPrefix(executableVersion(ctx, saved.RPC), "rpc ")
+			if rpcVersion == "unknown" || rpcVersion == "unavailable" {
+				if hash, err := executableHash(saved.RPC); err == nil {
+					rpcVersion = "build (" + hash[:12] + ")"
+				}
+			}
+		}
+		fmt.Fprintln(out, "grid-rpc", rpcVersion)
+		return nil
 	}
 	return connect(ctx, *state, selection, run)
 }

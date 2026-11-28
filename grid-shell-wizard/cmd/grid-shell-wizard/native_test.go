@@ -46,12 +46,15 @@ func nativeFixture(t *testing.T) (*nativeBundle, string) {
 			t.Fatal(err)
 		}
 	}
-	b := nativeBundle{SchemaVersion: 1, OS: runtime.GOOS, Arch: runtime.GOARCH, Beam: nativePackage{"beam.tar.gz", digest(beam), "bin/beam"}, GridShell: nativePackage{"rpc.tar.gz", digest(rpc), "rpc"}}
+	b := nativeBundle{SchemaVersion: 1, WizardVersion: "0.1.0+sha256.test", OS: runtime.GOOS, Arch: runtime.GOARCH, Beam: nativePackage{"beam.tar.gz", digest(beam), "bin/beam"}, GridShell: nativePackage{"rpc.tar.gz", digest(rpc), "rpc"}}
 	data, _ := json.Marshal(b)
 	os.WriteFile(filepath.Join(root, "install.json"), data, 0600)
 	bundle, err := readNativeBundle(root)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if bundle.WizardVersion != b.WizardVersion {
+		t.Fatalf("wizard version = %q, want %q", bundle.WizardVersion, b.WizardVersion)
 	}
 	return bundle, state
 }

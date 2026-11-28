@@ -80,7 +80,54 @@ func fixture(t *testing.T, unconfirmed bool) (*wizard, *[]string) {
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
 	listener.Close()
+	autoConnectDelay := "5000"
+	autoRegister := "false"
+	autoSettings := "true"
 	w = &wizard{o: options{deviceOptions: deviceOptions{KeepFirmware: true, USBPort: "/dev/ttyACM0"}, Role: "operator", Beam: beam, RPC: rpc, State: state, Workspace: "7", Serial: "NODE1", Port: port, Yes: true}, firmwareRoot: t.TempDir(), api: api, c: &console{input: bufio.NewReader(strings.NewReader("")), out: io.Discard, nonInteractive: true}, emit: func(string) {}, run: func(_ context.Context, _ string, args ...string) error {
+		command := strings.Join(args, " ")
+		if len(args) > 3 && args[0] == "--non-interactive" && args[1] == "config" && args[2] == "set" {
+			for _, setting := range args[3:] {
+				key, value, ok := strings.Cut(setting, "=")
+				if !ok {
+					t.Fatalf("invalid setting: %s", setting)
+				}
+				switch key {
+				case "device-auto-connect-delay":
+					autoConnectDelay = value
+				case "disable-automatic-registration":
+					autoRegister = value
+				case "apply-workspace-settings-to-device":
+					autoSettings = value
+				default:
+					t.Fatalf("unexpected setting: %s", setting)
+				}
+			}
+			return nil
+		}
+		if strings.HasPrefix(command, "--non-interactive config set device-auto-connect-delay=") {
+			autoConnectDelay = strings.TrimPrefix(command, "--non-interactive config set device-auto-connect-delay=")
+			return nil
+		}
+		if command == "--non-interactive config remove device-auto-connect-delay" {
+			autoConnectDelay = ""
+			return nil
+		}
+		if strings.HasPrefix(command, "--non-interactive config set disable-automatic-registration=") {
+			autoRegister = strings.TrimPrefix(command, "--non-interactive config set disable-automatic-registration=")
+			return nil
+		}
+		if command == "--non-interactive config remove disable-automatic-registration" {
+			autoRegister = ""
+			return nil
+		}
+		if strings.HasPrefix(command, "--non-interactive config set apply-workspace-settings-to-device=") {
+			autoSettings = strings.TrimPrefix(command, "--non-interactive config set apply-workspace-settings-to-device=")
+			return nil
+		}
+		if command == "--non-interactive config remove apply-workspace-settings-to-device" {
+			autoSettings = ""
+			return nil
+		}
 		if len(args) > 2 && args[0] == "--non-interactive" && args[1] == "config" {
 			return nil
 		}
@@ -90,6 +137,27 @@ func fixture(t *testing.T, unconfirmed bool) (*wizard, *[]string) {
 		t.Fatal("unexpected process", args)
 		return nil
 	}, output: func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") == "config get device-auto-connect-delay" {
+			if autoConnectDelay == "" {
+				return []byte("Property 'device-auto-connect-delay' not found"), nil
+			}
+			return []byte(autoConnectDelay), nil
+		}
+		if strings.Join(args, " ") == "config get disable-automatic-registration" {
+			if autoRegister == "" {
+				return []byte("Property 'disable-automatic-registration' not found"), nil
+			}
+			return []byte(autoRegister), nil
+		}
+		if strings.Join(args, " ") == "config get apply-workspace-settings-to-device" {
+			if autoSettings == "" {
+				return []byte("Property 'apply-workspace-settings-to-device' not found"), nil
+			}
+			return []byte(autoSettings), nil
+		}
+		if strings.Join(args, " ") == "--help" {
+			return []byte("--no-apply-workspace-settings-to-device"), nil
+		}
 		if len(args) > 1 && args[0] == "config" {
 			return []byte("--usb-port --restart-beam --type"), nil
 		}
@@ -98,6 +166,19 @@ func fixture(t *testing.T, unconfirmed bool) (*wizard, *[]string) {
 		}
 		return []byte(`[{"serial":"NODE1","hardwareFlavor":"HardwareFlavorPC02","firmwareVersion":"3.30.0","networkFirmwareVersion":"3.30.0","usbLocked":true,"settings":{"connectionMode":"LineIn"}}]`), nil
 	}, waitStopped: func(context.Context) error { return nil }, waitUSBLock: func(context.Context) error { return nil }, normalUSBPort: func(context.Context, string) (string, string, error) { return "NODE1", "/dev/ttyACM0", nil }}
+	w.readBeamConfig = func(context.Context) (map[string]string, error) {
+		values := make(map[string]string)
+		if autoConnectDelay != "" {
+			values["device-auto-connect-delay"] = autoConnectDelay
+		}
+		if autoRegister != "" {
+			values["disable-automatic-registration"] = autoRegister
+		}
+		if autoSettings != "" {
+			values["apply-workspace-settings-to-device"] = autoSettings
+		}
+		return values, nil
+	}
 	return w, &calls
 }
 func TestUnconfirmedNodeProvisioningPreservesShellSetup(t *testing.T) {

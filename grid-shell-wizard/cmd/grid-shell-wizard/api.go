@@ -40,7 +40,22 @@ func newAPI(base string) (*localAPI, error) {
 	}
 	return &localAPI{base, &http.Client{Timeout: 2 * time.Minute, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
 }
-func (a *localAPI) request(ctx context.Context, method, path string, body, result any) error {
+func (a *localAPI) request(ctx context.Context, method, path string, body, result any) (requestErr error) {
+	started := time.Now()
+	status := 0
+	defer func() {
+		level := "DEBUG"
+		result := "complete"
+		if requestErr != nil {
+			level = "ERROR"
+			result = "failed"
+		}
+		message := fmt.Sprintf("request: %s; method=%s; path=%s; status=%d; duration=%s", result, method, path, status, time.Since(started).Truncate(time.Millisecond))
+		if requestErr != nil {
+			message += "; error=" + requestErr.Error()
+		}
+		diagnosticRecord(ctx, level, "BeamAPI", message)
+	}()
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -61,6 +76,7 @@ func (a *localAPI) request(ctx context.Context, method, path string, body, resul
 		return fmt.Errorf("Beam %s unavailable: %w", path, err)
 	}
 	defer resp.Body.Close()
+	status = resp.StatusCode
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return apiStatusError{path: path, code: resp.StatusCode}
 	}
@@ -91,8 +107,12 @@ type workspaceList struct {
 	Active string `json:"activeWorkspaceId"`
 }
 type networkState struct {
-	Serial          string `json:"serial"`
-	ConnectionState string `json:"connectionState"`
+	Serial           string `json:"serial"`
+	ConnectionState  string `json:"connectionState"`
+	WorkspaceDevices []struct {
+		Serial        string `json:"serial"`
+		UserAccountID string `json:"userAccountId"`
+	} `json:"workspaceDevices"`
 }
 type property struct {
 	Key            string  `json:"key"`

@@ -40,10 +40,13 @@ func selectTarget(targets []discoveredTarget, input *os.File, output io.Writer) 
 		if err != nil {
 			return discoveredTarget{}, false, err
 		}
-		next, action := applySelectorKey(selected, len(targets), key)
+		next, action := applySelectorKey(selected, len(targets)+1, key)
 		selected = next
 		switch action {
 		case selectorChoose:
+			if selected == len(targets) {
+				return discoveredTarget{}, false, nil
+			}
 			return targets[selected], true, nil
 		case selectorCancel:
 			return discoveredTarget{}, false, nil
@@ -54,20 +57,24 @@ func selectTarget(targets []discoveredTarget, input *os.File, output io.Writer) 
 }
 
 func renderTargetSelector(output io.Writer, targets []discoveredTarget, selected int, redraw bool) {
-	rows := len(targets) + 1
+	rows := len(targets) + 2
 	if redraw {
 		fmt.Fprintf(output, "\033[%dA", rows)
 	}
 	for i, target := range targets {
-		pointer := " "
-		if i == selected {
-			pointer = "❯"
-		}
 		resp := target.response
 		fmt.Fprintf(output, "\r\033[2K%s %-24s %-8s %-12s account %d\r\n",
-			pointer, resp.GetHostname(), resp.GetArch(), formatCapabilities(resp.GetCapabilities()), target.accountID)
+			selectorPointer(i == selected), resp.GetHostname(), resp.GetArch(), formatCapabilities(resp.GetCapabilities()), target.accountID)
 	}
-	fmt.Fprint(output, "\r\033[2K↑/↓ or j/k select • Enter connect • q cancel\r\n")
+	fmt.Fprintf(output, "\r\033[2K%s Cancel\r\n", selectorPointer(selected == len(targets)))
+	fmt.Fprint(output, "\r\033[2K↑/↓ or j/k move • Enter select\r\n")
+}
+
+func selectorPointer(selected bool) string {
+	if selected {
+		return "❯"
+	}
+	return " "
 }
 
 func readSelectorKey(input io.Reader) ([]byte, error) {
@@ -95,11 +102,15 @@ func applySelectorKey(selected, count int, key []byte) (int, selectorAction) {
 		return selected, selectorChoose
 	case key[0] == 'q' || key[0] == 3:
 		return selected, selectorCancel
-	case key[0] == 'j' || (len(key) == 3 && key[0] == 0x1b && key[1] == '[' && key[2] == 'B'):
+	case key[0] == 'j' || selectorArrow(key, 'B'):
 		return (selected + 1) % count, selectorContinue
-	case key[0] == 'k' || (len(key) == 3 && key[0] == 0x1b && key[1] == '[' && key[2] == 'A'):
+	case key[0] == 'k' || selectorArrow(key, 'A'):
 		return (selected - 1 + count) % count, selectorContinue
 	default:
 		return selected, selectorContinue
 	}
+}
+
+func selectorArrow(key []byte, direction byte) bool {
+	return len(key) == 3 && key[0] == 0x1b && (key[1] == '[' || key[1] == 'O') && key[2] == direction
 }

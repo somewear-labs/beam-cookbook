@@ -23,6 +23,7 @@ type nativePackage struct {
 }
 type nativeBundle struct {
 	SchemaVersion    int           `json:"schemaVersion"`
+	WizardVersion    string        `json:"wizardVersion,omitempty"`
 	FirmwareManifest string        `json:"firmwareManifest,omitempty"`
 	FirmwareCatalog  string        `json:"firmwareCatalog,omitempty"`
 	OS               string        `json:"os"`

@@ -141,7 +141,62 @@ func TestNodeCanBeProvisionedAfterShellOnlySetup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.output = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+	autoConnectDelay := "5000"
+	autoRegister := "false"
+	autoSettings := "true"
+	w.readBeamConfig = func(context.Context) (map[string]string, error) {
+		return map[string]string{
+			"device-auto-connect-delay":          autoConnectDelay,
+			"disable-automatic-registration":     autoRegister,
+			"apply-workspace-settings-to-device": autoSettings,
+		}, nil
+	}
+	originalRun := w.run
+	w.run = func(ctx context.Context, name string, args ...string) error {
+		command := strings.Join(args, " ")
+		if len(args) > 3 && args[0] == "--non-interactive" && args[1] == "config" && args[2] == "set" {
+			for _, setting := range args[3:] {
+				key, value, ok := strings.Cut(setting, "=")
+				if !ok {
+					t.Fatalf("invalid setting: %s", setting)
+				}
+				switch key {
+				case "device-auto-connect-delay":
+					autoConnectDelay = value
+				case "disable-automatic-registration":
+					autoRegister = value
+				case "apply-workspace-settings-to-device":
+					autoSettings = value
+				default:
+					t.Fatalf("unexpected setting: %s", setting)
+				}
+			}
+			return originalRun(ctx, name, args...)
+		}
+		if strings.HasPrefix(command, "--non-interactive config set device-auto-connect-delay=") {
+			autoConnectDelay = strings.TrimPrefix(command, "--non-interactive config set device-auto-connect-delay=")
+		}
+		if strings.HasPrefix(command, "--non-interactive config set disable-automatic-registration=") {
+			autoRegister = strings.TrimPrefix(command, "--non-interactive config set disable-automatic-registration=")
+		}
+		if strings.HasPrefix(command, "--non-interactive config set apply-workspace-settings-to-device=") {
+			autoSettings = strings.TrimPrefix(command, "--non-interactive config set apply-workspace-settings-to-device=")
+		}
+		return originalRun(ctx, name, args...)
+	}
+	w.output = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") == "config get device-auto-connect-delay" {
+			return []byte(autoConnectDelay), nil
+		}
+		if strings.Join(args, " ") == "config get disable-automatic-registration" {
+			return []byte(autoRegister), nil
+		}
+		if strings.Join(args, " ") == "config get apply-workspace-settings-to-device" {
+			return []byte(autoSettings), nil
+		}
+		if strings.Join(args, " ") == "--help" {
+			return []byte("--no-apply-workspace-settings-to-device"), nil
+		}
 		if len(args) > 1 && args[0] == "config" {
 			return []byte("--usb-port --restart-beam --type"), nil
 		}

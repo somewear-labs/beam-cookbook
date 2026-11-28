@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +20,7 @@ func TestWorkspaceSelectorActivatesChosenID(t *testing.T) {
 	}{
 		{name: "choose second workspace", answer: "2\n", expected: "9"},
 		{name: "explicit workspace skips prompt", flag: "9", expected: "9"},
-		{name: "cancel before activation", answer: "q\n", cancelled: true},
+		{name: "cancel before activation", answer: "3\n", cancelled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var activated atomic.Value
@@ -46,7 +47,7 @@ func TestWorkspaceSelectorActivatesChosenID(t *testing.T) {
 			w := wizard{o: options{Workspace: tc.flag}, api: api, c: &console{out: io.Discard, input: bufio.NewReader(strings.NewReader(tc.answer))}, emit: func(string) {}}
 			err := w.selectWorkspace(context.Background())
 			if tc.cancelled {
-				if err == nil || activated.Load() != nil {
+				if !errors.Is(err, errWorkspaceSelectionCancelled) || activated.Load() != nil {
 					t.Fatalf("cancelled selection activated a workspace: %v %v", activated.Load(), err)
 				}
 			} else if err != nil || activated.Load() != tc.expected || w.o.Workspace != tc.expected {

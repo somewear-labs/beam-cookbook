@@ -5,9 +5,11 @@ import hashlib
 import gzip
 import io
 import json
+import re
 from pathlib import Path, PurePosixPath
 import tarfile
 import tempfile
+import zipfile
 
 
 def digest(data):
@@ -90,6 +92,7 @@ def build(args):
     if not args.beam_command or not PurePosixPath(args.beam_command).is_relative_to('.') or '..' in PurePosixPath(args.beam_command).parts:
         raise ValueError('Beam command must be relative to its package root')
     beam = args.beam_package.read_bytes()
+    beam_version = ''
     with tarfile.open(fileobj=io.BytesIO(beam), mode='r:gz') as archive:
         names = set()
         total = 0
@@ -107,12 +110,24 @@ def build(args):
                 raise ValueError('Beam package exceeds extraction limits')
             if name == args.beam_command:
                 command = member
+            if name == 'lib/somewear-beam.jar' and member.isfile() and member.size <= 256 * 1024**2:
+                try:
+                    with zipfile.ZipFile(io.BytesIO(archive.extractfile(member).read())) as jar:
+                        with jar.open('version.txt') as source:
+                            version = source.read(129).decode('ascii').strip()
+                        with jar.open('git-commit-hash.txt') as source:
+                            commit = source.read(65).decode('ascii').strip()
+                    if re.fullmatch(r'[0-9][0-9A-Za-z.+-]{0,127}', version) and re.fullmatch(r'[0-9a-fA-F]{7,64}', commit):
+                        beam_version = f'{version} ({commit[:12]})'
+                except (KeyError, ValueError, zipfile.BadZipFile):
+                    pass
         if command is None or not command.isfile() or not command.mode & 0o111:
             raise ValueError('Beam package lacks its declared executable')
+    rpc_binary = args.rpc.read_bytes()
     rpc_buffer = io.BytesIO()
     with gzip.GzipFile(fileobj=rpc_buffer, mode='wb', mtime=0) as compressed:
         with tarfile.open(fileobj=compressed, mode='w') as archive:
-            add(archive, 'rpc', args.rpc.read_bytes(), 0o700)
+            add(archive, 'rpc', rpc_binary, 0o700)
             simulator = getattr(args, 'seismograph', None)
             if simulator is not None:
                 add(archive, 'seismograph', simulator.read_bytes(), 0o700)
@@ -122,9 +137,15 @@ def build(args):
         'beam': {'source': 'beam.tar.gz', 'sha256': digest(beam), 'command': args.beam_command},
         'gridShell': {'source': 'rpc.tar.gz', 'sha256': digest(rpc), 'command': 'rpc'},
     }
-    if any(c in args.file_server for c in "'\r\n"):
+    update_server = getattr(args, 'update_server', None) or args.file_server
+    if any(c in url for url in (args.file_server, update_server) for c in "'\r\n"):
         raise ValueError('invalid file-server URL')
     root = Path(__file__).parent
+    semantic_version = (root / 'cmd' / 'grid-shell-wizard' / 'VERSION').read_text().strip()
+    if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?', semantic_version):
+        raise ValueError('wizard VERSION must be a semantic version without build metadata')
+    wizard_version = f'{semantic_version}+sha256.{digest(args.wizard.read_bytes())[:12]}'
+    plan['wizardVersion'] = wizard_version
     bootstrap = (root / 'bootstrap' / 'install.sh').read_text()
     if args.file_server:
         bootstrap = bootstrap.replace("DEFAULT_FILE_SERVER=''", f"DEFAULT_FILE_SERVER='{args.file_server}'")
@@ -133,7 +154,10 @@ def build(args):
         raise ValueError('output directory has a different bootstrap configuration')
     files = {
         'grid-shell-wizard': args.wizard.read_bytes(),
-        'grid-shell-wizard.json': json.dumps({'schemaVersion': 1, 'fileServer': args.file_server}).encode(),
+        'grid-shell-wizard.json': json.dumps({
+            'schemaVersion': 1, 'fileServer': update_server, 'wizardVersion': wizard_version,
+            'beamVersion': beam_version, 'rpcBuild': digest(rpc_binary)[:12],
+        }).encode(),
         'bundle/install.json': json.dumps(plan, indent=2).encode(),
         'bundle/beam.tar.gz': beam, 'bundle/rpc.tar.gz': rpc,
         'REMOTE_SHELL.md': (root / 'GETTING_STARTED.md').read_bytes(),
@@ -153,10 +177,15 @@ def build(args):
         plan['firmwareCatalog'] = 'firmware/defaults.json'
         files['bundle/install.json'] = json.dumps(plan, indent=2).encode()
     newtmgr = getattr(args, 'newtmgr', None)
+    newtmgr_notices = getattr(args, 'newtmgr_notices', None)
     if newtmgr is not None:
         if newtmgr.is_symlink() or not newtmgr.is_file() or not newtmgr.stat().st_mode & 0o111:
             raise ValueError('newtmgr must be an executable regular file')
         files['bundle/dependencies/newtmgr-' + args.os + '-' + args.arch] = newtmgr.read_bytes()
+    if newtmgr_notices is not None:
+        if newtmgr is None or newtmgr_notices.is_symlink() or not newtmgr_notices.is_file() or newtmgr_notices.stat().st_size > 65536:
+            raise ValueError('newtmgr notices require a bundled executable and a regular file of at most 64 KiB')
+        files['THIRD_PARTY_NOTICES.txt'] = newtmgr_notices.read_bytes()
     args.output_dir.mkdir(parents=True, exist_ok=True)
     output = args.output_dir / f'{args.os}-{args.arch}.tar.gz'
     sidecar = Path(str(output) + '.sha256')
@@ -186,9 +215,11 @@ def main():
     parser.add_argument('--os', choices=('linux', 'darwin'), required=True)
     parser.add_argument('--arch', choices=('arm64', 'amd64'), required=True)
     parser.add_argument('--file-server', default='')
+    parser.add_argument('--update-server', help='File server used for future wizard updates, defaults to --file-server')
     parser.add_argument('--firmware-manifest', type=Path, help='Optional hardware-matched Node firmware manifest and images')
     parser.add_argument('--firmware-catalog', type=Path, help='Optional pc01/pc02/pc04 firmware catalog directory')
     parser.add_argument('--newtmgr', type=Path, help='Platform-matched newtmgr binary included for Node DFU')
+    parser.add_argument('--newtmgr-notices', type=Path, help='License and notices for the bundled newtmgr executable')
     parser.add_argument('--output-dir', type=Path, required=True)
     try:
         build(parser.parse_args())

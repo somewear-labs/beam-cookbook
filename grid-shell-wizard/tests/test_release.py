@@ -6,6 +6,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from unittest import mock
 
 spec = importlib.util.spec_from_file_location('shell_release', Path(__file__).parents[1] / 'release.py')
@@ -31,6 +32,14 @@ class ReleaseTests(unittest.TestCase):
                                        file_server='https://example.com/shell', output_dir=self.root / 'release')
 
     def test_release_drives_bootstrap_and_native_package_installer(self):
+        jar_bytes = io.BytesIO()
+        with zipfile.ZipFile(jar_bytes, 'w') as jar:
+            jar.writestr('version.txt', '1.16.0')
+            jar.writestr('git-commit-hash.txt', 'c42a4945')
+        with tarfile.open(self.beam, 'w:gz') as beam:
+            module.add(beam, 'bin/beam', b'native Beam', 0o700)
+            module.add(beam, 'lib/somewear-beam.jar', jar_bytes.getvalue())
+        self.args.update_server = 'https://example.com/latest'
         module.build(self.args)
         archive = self.args.output_dir / 'darwin-arm64.tar.gz'
         sidecar = Path(str(archive) + '.sha256').read_text()
@@ -41,6 +50,14 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn('REMOTE_SHELL.md', release.getnames())
             self.assertIn('RPC_README.md', release.getnames())
             plan = json.load(release.extractfile('bundle/install.json'))
+            semantic_version = (Path(__file__).parents[1] / 'cmd/grid-shell-wizard/VERSION').read_text().strip()
+            expected_version = semantic_version + '+sha256.' + module.digest(b'wizard binary')[:12]
+            self.assertEqual(plan['wizardVersion'], expected_version)
+            config = json.load(release.extractfile('grid-shell-wizard.json'))
+            self.assertEqual(config['fileServer'], self.args.update_server)
+            self.assertEqual(config['wizardVersion'], expected_version)
+            self.assertEqual(config['beamVersion'], '1.16.0 (c42a4945)')
+            self.assertEqual(config['rpcBuild'], module.digest(b'RPC binary')[:12])
             self.assertNotIn('tvpn', plan)
             for name in ['beam', 'gridShell']:
                 entry = plan[name]

@@ -29,6 +29,10 @@ grid-shell-wizard setup --role operator
 grid-shell
 ```
 
+Run `grid-shell-wizard` by itself in a terminal to choose a command from the
+menu. Use explicit subcommands in scripts. Without a terminal, the bare
+command prints help.
+
 See [GETTING_STARTED.md](GETTING_STARTED.md) for provisioning, backups, and the
 radio check; [bootstrap/README.md](bootstrap/README.md) covers file-server
 packaging and local-only testing.
@@ -51,12 +55,14 @@ grid-shell-wizard upgrade --yes
 
 `update` is an alias for `upgrade`. The installed wizard reads `fileServer`
 from `grid-shell-wizard.json` beside its real executable, downloads the matching
-platform archive and checksum, and verifies both packages. Override the
+platform archive and checksum, and verifies the software packages. A direct
+upgrade updates the managed wizard launchers after any Beam and RPC changes
+pass verification. Override the
 server with `--file-server URL`, or supply an extracted native `--bundle DIR`
 for offline upgrades. `--check` reports changes without modifying installation
 state or services. Matching package checksums make upgrades a no-op.
 
-To refresh the wizard itself and apply the matching software release:
+To upgrade from an older wizard that lacks self-update support:
 
 ```sh
 curl -fsSL "$FILE_SERVER/install.sh" | sh -s -- upgrade \
@@ -65,7 +71,29 @@ curl -fsSL "$FILE_SERVER/install.sh" | sh -s -- upgrade \
 
 Use `--role remote` on the Linux remote host. Bootstrap `update` also aliases
 `upgrade`; flags after `--` go to the new wizard, for example `-- --yes`.
-Direct `grid-shell-wizard upgrade` updates Beam/RPC using the current wizard.
+An explicit `--bundle` upgrades Beam and RPC from that bundle.
+
+## Uninstall
+
+```sh
+grid-shell-wizard uninstall --dry-run
+grid-shell-wizard uninstall
+```
+
+Run as the user who installed Grid Shell. The wizard checks the saved setup
+and service ownership before stopping or removing managed services and
+software. A non-interactive uninstall requires `--yes`.
+
+- `--wizard-only` removes the wizard, its command links, and its downloads.
+- `--purge` also removes the local Grid Shell setup receipt, provisioning
+  records, and wizard logs. Beam credentials and data, installation backups,
+  cloud identities, and Node settings are preserved.
+
+For a bundled installation, uninstall keeps the active release and leaves
+`grid-shell-reinstall` on PATH. Run it to restore the launchers and start setup
+from the retained bundle without downloading software. Beam sign-in can still
+require connectivity. After a wizard-only uninstall the script restores the
+launchers. `--purge` removes both the shortcut and the retained release.
 
 The three steps check the completed receipt and live account/workspace/webhook,
 back up and install changed software, then verify the saved configuration.
@@ -118,7 +146,29 @@ text. `--yes` and `--non-interactive` skip the pacing checkpoints; device safety
 checks still run. Commands run during setup save diagnostic output privately to
 `last-command.log` in the state directory.
 
+Wizard runs write private logs in `~/.somewear/grid-shell/log/`.
+`wizard-output.log` records readable terminal output;
+`wizard-diagnostic.log` records task
+timings, command results and stderr, and Beam API status and timing. Both rotate
+at 5 MiB and keep three older files. The curl downloader writes
+`wizard-bootstrap.log` there. Failed wizard runs print both log paths.
+Diagnostic entries include PID, UTC time, level (`DEBUG`, `INFO`, or `ERROR`),
+component, and message, matching the other Somewear code logs. Messages use
+`function: message; param=value` for searchable operation details.
+
 ## Build and prepare a release
+
+`cmd/grid-shell-wizard/VERSION` is the wizard's semantic version. Bump it when
+preparing a release for GCP. Local file server builds keep the same version
+and use the executable hash to identify each build. Both the bootstrap and
+the built-in updater recognize a changed executable at the same version.
+
+`grid-shell-wizard version` (also `--version` or `-v`)
+prints the wizard version and the installed Beam version. `grid-shell -v`
+prints the shell launcher version and the installed RPC build. The launcher
+displays its version as `0.0.1 (0123456789ab)`. Release metadata records the
+same 12-digit hash as SemVer build metadata. Package download checks still
+use the full SHA-256.
 
 ```sh
 cd grid-shell-wizard

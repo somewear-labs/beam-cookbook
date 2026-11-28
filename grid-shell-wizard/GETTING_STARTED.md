@@ -46,8 +46,8 @@ Setup retains an authenticated Beam identity. Otherwise, open the displayed
 approval link on any computer and approve this host's Integration. Select the
 intended workspace during enrollment, then choose it in the wizard.
 
-Each setup run writes a private, timestamped progress log under
-`~/.local/share/somewear/grid-shell/logs/` and prints its path. The latest
+Each setup run writes private `wizard-output.log` and `wizard-diagnostic.log`
+under `~/.somewear/grid-shell/log/` and prints the diagnostic log path. The latest
 Beam/RPC command output is in `~/.local/share/somewear/grid-shell/last-command.log`.
 Beam writes its own `~/.somewear/beam/log/output.log`; on Linux, use
 `journalctl --user -u somewear-beam.service` for service startup failures.
@@ -60,6 +60,9 @@ Use `--skip-node` to skip Node discovery entirely:
 ```sh
 grid-shell-wizard setup --role operator --backup --skip-node
 ```
+
+This installs the shell only. Run `grid-shell-wizard provision-node` on each
+computer with a Node before attempting radio transport.
 
 ## 3. Set up the Linux remote computer
 
@@ -153,9 +156,10 @@ on; the wizard then verifies its live USB connection.
 If Beam exposes provisioning status and the Node already reports the saved
 account, workspace, latest mesh key, USB lock, and readable USB settings, the
 wizard records the confirmed result without registering it again. Otherwise, it first asks whether to do
-DFU when no firmware option was supplied. It then instructs you to start with
-the Node plugged in and off for either path. Pass `--hardware-flavor pc02` or
-`pc04` only when the hardware is known and the Node must start in recovery.
+DFU when no firmware option was supplied. If you skip DFU while the Node is
+already in USB recovery, it offers to reset the Node into normal USB mode, then
+asks you to shut it off with USB connected. Pass `--hardware-flavor pc02` or
+`pc04` only when the hardware is known and the Node must start in recovery for DFU.
 In the keep-firmware flow, the wizard stops Beam before asking you to shut off
 the Node. It identifies the single normal USB port and applies USB lock while
 Beam is down. Only then does it start Beam, connect USB, and ask you to power on
@@ -172,17 +176,20 @@ selected USB serial. The DFU flow also applies USB lock before restarting Beam.
 
 1. Inspect the single attached Node: serial, hardware, application and network
    firmware, and USB command port. Use `--usb-port` if discovery omits the port.
-2. Configure the USB connection. Apply the Grid host preset when Beam supports
-   it; older builds use an explicit connection in step 6.
+2. Configure the selected USB connection explicitly. Beam auto-connect,
+   auto-registration, and automatic workspace settings stay disabled during
+   initial Node setup. This requires a Beam build with automatic workspace
+   settings controls.
 3. Check firmware versions against the supplied manifest. A DFU run has
    already flashed both images and applied USB lock before this step. Stop if
    hardware or either version differs from the manifest.
 4. Read USB-lock state and confirm USB mode. A missing lock stops preparation;
    the preflight must have applied it before Beam started.
 5. Restart Beam and confirm the service is ready.
-6. Rediscover the selected USB port and connect Beam to it if needed. This may
-   leave the Node fully off.
-7. Use the Node power button to turn it on if it is off. Keep USB connected.
+6. Detect the selected USB port without opening it. Confirm before Beam connects
+   explicitly; that connection may power the Node on. Then rediscover the Node.
+7. If the Node remains off after the USB connection, use its power button.
+   Keep USB connected.
    The wizard checks the live USB response after you continue. One progress indicator
    remains visible through USB reconnection and live verification,
    with elapsed time shown in an interactive terminal. The wizard confirms the
@@ -190,22 +197,43 @@ selected USB serial. The DFU flow also applies USB lock before restarting Beam.
    USB mode, identity, workspace, and the daemon-connected serial before
    continuing. If USB reconnects slowly, it retries the USB connection.
    On Beam builds without the provisioning status API, it
-   checks the selected Node through live USB Info, connection, and settings readback.
+   checks the selected Node through live USB connection and settings readback.
+   If Beam reports a connected port without the Node serial, it releases and
+   reopens that port before continuing.
 8. Provision registration and traffic keys, then verify the Node's live
    registration, key report, and readable settings. A saved post-DFU checkpoint
    resumes without reflashing. Without the status API, the wizard requires a
-   fresh successful provisioning response and checks the account on the Node.
+   fresh successful provisioning response and checks the account through Beam.
 9. Verify the same Node's hardware, firmware, lock, USB mode, and live settings.
    Radio delivery remains a separate end-to-end check.
 
 For a keep-firmware run on a Beam build without `/api/device/provision-status`,
 the wizard uses a shorter fallback after the USB lock: it verifies the sole USB
 serial, a connected Beam session, and live LineIn settings; requests registration;
-then checks the same live connection again. It accepts Beam's registration
-response when the workspace matches and neither success nor mesh key application
-is explicitly false. This path cannot confirm firmware versions, the USB lock
-flag, or mesh key application. Run a radio delivery check before relying on the
-Node. A retry may repeat the registration request.
+then checks the account on a fresh USB connection. If `beam device info` is
+stale, it requires the selected live USB serial and a matching account in
+Beam's workspace device record. This fallback does not directly read the
+account from firmware. It enables workspace
+settings and requests a final settings apply. It accepts Beam's response only
+when the traffic key, workspace sync, and settings apply are reported complete.
+This path cannot independently confirm firmware versions or the USB lock flag.
+Run a radio delivery check before relying on the Node. A retry may repeat the
+registration request.
+
+The wizard first registers the Node and applies its traffic key while automatic
+workspace settings are disabled. It verifies the account on a fresh USB
+connection, then enables workspace settings, restarts Beam, and requests the
+final settings apply. It retries incomplete reports once. A remaining mismatch
+stops provisioning.
+The wizard stops Beam before saving and disabling auto-connect,
+auto-registration, and automatic workspace settings. It restores their saved
+values when the run ends, including after an error. Restored values take effect
+on Beam's next start; the running daemon retains the explicit USB connection.
+An unreadable Beam outbound queue is reported before the radio test. Back up and
+inspect that queue before removing any pending records; the wizard does not clear it.
+Provisioning registers the Node and applies workspace mesh keys. It does not
+choose the radio frequency profile or verify delivery to a second Node; confirm
+matching radio settings and run a delivery test before treating radio as ready.
 
 Without a firmware manifest, guided setup asks whether to keep the inspected
 versions. When DFU is selected, the wizard uses the Bond firmware installed
@@ -229,7 +257,7 @@ To update firmware without Node registration or USB-lock changes, use
 ```sh
 grid-shell-wizard dfu-node --check
 grid-shell-wizard dfu-node
-grid-shell-wizard dfu-node --verify-only --serial NGBBLRXC0931 --hardware-flavor pc02
+grid-shell-wizard dfu-node --verify-only --serial NODE_SERIAL --hardware-flavor pc02
 ```
 
 `--check` stops after reading the Node's serial and hardware flavor and

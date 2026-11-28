@@ -52,7 +52,7 @@ func newFixture(t *testing.T, extra *tar.Header) *fixture {
 	archive := tar.NewWriter(compressed)
 	files := map[string]string{
 		"grid-shell-wizard":                                    "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$BOOTSTRAP_RECORD\"\n[ ! -t 0 ] || printf 'tty\\n' >> \"$BOOTSTRAP_RECORD\"\n",
-		"grid-shell-wizard.json":                               "{\"schemaVersion\":1,\"fileServer\":\"https://example.com/release\"}\n",
+		"grid-shell-wizard.json":                               "{\"schemaVersion\":1,\"fileServer\":\"https://example.com/release\",\"wizardVersion\":\"0.2.0+sha256.0123456789ab\"}\n",
 		"THIRD_PARTY_NOTICES.txt":                              "test\n",
 		"bundle/firmware/manifest.json":                        "{}",
 		"bundle/firmware/application/pc02-app_update.bin":      "app",
@@ -123,6 +123,44 @@ func (f *fixture) run(args ...string) ([]byte, error) {
 	return command.CombinedOutput()
 }
 
+func TestBootstrapResolvesLatestRelease(t *testing.T) {
+	for _, value := range []string{"20261128T171201Z", "../20261128", "20261128\n20261129"} {
+		t.Run(value, func(t *testing.T) {
+			f := newFixture(t, nil)
+			var reads atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/latest/release.txt":
+					if reads.Add(1) == 1 {
+						fmt.Fprintln(w, value)
+					} else {
+						fmt.Fprintln(w, "20261129")
+					}
+				case "/20261128T171201Z/" + f.platform + ".tar.gz.sha256":
+					fmt.Fprintln(w, f.checksum)
+				case "/20261128T171201Z/" + f.platform + ".tar.gz":
+					w.Write(f.artifact)
+				default:
+					t.Errorf("unexpected request to %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			out, err := f.run("--file-server", server.URL+"/latest", "--install-only")
+			if value == "20261128T171201Z" {
+				if err != nil {
+					t.Fatalf("install failed: %v\n%s", err, out)
+				}
+			} else if err == nil || !strings.Contains(string(out), "Invalid latest release ID") {
+				t.Fatalf("expected invalid pointer error: %v\n%s", err, out)
+			}
+			if reads.Load() != 1 {
+				t.Fatalf("read latest pointer %d times", reads.Load())
+			}
+		})
+	}
+}
+
 func TestInstallsOnUserPathAndPreservesConfiguration(t *testing.T) {
 	f := newFixture(t, nil)
 	for _, args := range [][]string{{"--install-only"}, {"--role", "operator", "--install-only"}} {
@@ -165,8 +203,64 @@ func TestInstallsOnUserPathAndPreservesConfiguration(t *testing.T) {
 	if f.downloads.Load() != 1 {
 		t.Fatalf("downloaded again: %d", f.downloads.Load())
 	}
+	logPath := filepath.Join(f.home, ".somewear/grid-shell/log/wizard-bootstrap.log")
+	logData, err := os.ReadFile(logPath)
+	if err != nil || !strings.Contains(string(logData), "install: verified release") || !strings.Contains(string(logData), "install: complete; mode=installOnly") {
+		t.Fatalf("installer log: %s %v", logData, err)
+	}
+	if info, err := os.Stat(logPath); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("installer log permissions: %v %v", info, err)
+	}
 	if _, err := os.Stat(f.record); !os.IsNotExist(err) {
 		t.Fatal("install-only started setup")
+	}
+}
+
+func TestCleanupRemovesOnlyOlderManagedReleases(t *testing.T) {
+	f := newFixture(t, nil)
+	if output, err := f.run("--install-only"); err != nil {
+		t.Fatalf("install: %v: %s", err, output)
+	}
+	cache := filepath.Join(f.home, ".cache/grid-shell-wizard")
+	releases := filepath.Join(f.home, ".local/share/grid-shell-wizard/releases")
+	staleHash := strings.Repeat("a", 64)
+	staleName := f.platform + "-" + staleHash
+	staleArchive := filepath.Join(cache, staleName+".tar.gz")
+	staleRelease := filepath.Join(releases, staleName)
+	unknownRelease := filepath.Join(releases, "unmanaged")
+	for _, dir := range []string{staleRelease, unknownRelease} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, contents := range map[string]string{
+		staleArchive: "old archive",
+		filepath.Join(staleRelease, ".grid-shell-wizard-install"): staleHash,
+		filepath.Join(unknownRelease, "keep"):                     "unmanaged",
+	} {
+		if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if output, err := f.run("--cleanup", "--install-only"); err != nil {
+		t.Fatalf("cleanup: %v: %s", err, output)
+	}
+	for _, path := range []string{staleArchive, staleRelease} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("old managed item remained: %s: %v", path, err)
+		}
+	}
+	for _, path := range []string{
+		filepath.Join(cache, f.platform+"-"+f.checksum+".tar.gz"),
+		filepath.Join(releases, f.platform+"-"+f.checksum),
+		filepath.Join(unknownRelease, "keep"),
+	} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("preserved item missing: %s: %v", path, err)
+		}
+	}
+	if f.downloads.Load() != 1 {
+		t.Fatalf("current archive downloaded again: %d", f.downloads.Load())
 	}
 }
 
@@ -200,6 +294,10 @@ func TestRejectsTamperedDownloadsAndArchiveLinks(t *testing.T) {
 		output, err := f.run("--role", "operator", "--install-only")
 		if err == nil || !strings.Contains(string(output), "checksum mismatch") {
 			t.Fatalf("%v: %s", err, output)
+		}
+		logData, err := os.ReadFile(filepath.Join(f.home, ".somewear/grid-shell/log/wizard-bootstrap.log"))
+		if err != nil || !strings.Contains(string(logData), "install: failed; error=Release checksum mismatch") {
+			t.Fatalf("missing failure log: %s %v", logData, err)
 		}
 	})
 	t.Run("links", func(t *testing.T) {
@@ -377,5 +475,39 @@ func TestUpgradeDownloadsLatestWizardAndPassesVerifiedBundle(t *testing.T) {
 				t.Fatalf("downloads: %d", f.downloads.Load())
 			}
 		})
+	}
+}
+
+func TestUpgradeReportsWizardVersionTransition(t *testing.T) {
+	f := newFixture(t, nil)
+	launcher := filepath.Join(f.home, ".local/bin/grid-shell-wizard")
+	release := filepath.Join(f.home, ".local/share/grid-shell-wizard/releases", f.platform+"-"+strings.Repeat("a", 64))
+	if err := os.MkdirAll(release, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(launcher), 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(release, "grid-shell-wizard")
+	if err := os.WriteFile(old, []byte("old executable"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	oldMetadata := fmt.Sprintf("{\"wizardVersion\": \"0.1.0+sha256.%s\"}", strings.Repeat("b", 64))
+	if err := os.WriteFile(filepath.Join(release, "grid-shell-wizard.json"), []byte(oldMetadata), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(old, launcher); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Grid Shell Wizard update available\n  0.1.0 (bbbbbbbbbbbb) -> 0.2.0 (0123456789ab)",
+		"Grid Shell Wizard is up to date: 0.2.0 (0123456789ab).",
+	} {
+		command := exec.Command("sh", "install.sh", "upgrade", "--file-server", f.server.URL, "--install-only")
+		command.Env = f.env()
+		output, err := command.CombinedOutput()
+		if err != nil || !strings.Contains(string(output), want) {
+			t.Fatalf("expected %q: %s (%v)", want, output, err)
+		}
 	}
 }

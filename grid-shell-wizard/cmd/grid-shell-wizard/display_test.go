@@ -21,7 +21,7 @@ func TestGuidedSetupAdvancesOnlyAfterEachCheckpoint(t *testing.T) {
 	w.o.Serial = ""
 	w.o.SkipBackup = true
 	w.c.nonInteractive = false
-	w.c.input = bufio.NewReader(strings.NewReader("y\n\n\nq\n"))
+	w.c.input = bufio.NewReader(strings.NewReader("y\n\n\n2\n"))
 	var output bytes.Buffer
 	w.c.out = &output
 	w.emit = func(text string) { printStatus(&output, text) }
@@ -30,7 +30,7 @@ func TestGuidedSetupAdvancesOnlyAfterEachCheckpoint(t *testing.T) {
 	}
 	text := output.String()
 	previous := -1
-	for _, marker := range []string{"Step 1 of 3: Prepare software", "Continue to Set up Beam?", "Step 2 of 3: Set up Beam", "Continue to Set up shell?", "Step 3 of 3: Set up shell", "Setup complete", "Next"} {
+	for _, marker := range []string{"Step 1 of 3: Prepare software", "Continue to Set up Beam?", "Step 2 of 3: Set up Beam", "Continue to Set up shell?", "Step 3 of 3: Set up shell", "Set up a Node for radio?", "1. Set up a Node", "2. Finish setup", "Setup complete", "Next"} {
 		at := strings.Index(text[previous+1:], marker)
 		if at < 0 {
 			t.Fatalf("missing or out-of-order %q:\n%s", marker, text)
@@ -53,7 +53,7 @@ func TestGuidedSetupAdvancesOnlyAfterEachCheckpoint(t *testing.T) {
 		t.Fatalf("expected one setup log, got %v: %v", logs, err)
 	}
 	logData, err := os.ReadFile(logs[0])
-	if err != nil || !strings.Contains(string(logData), "Setup completed") || !strings.Contains(string(logData), "Step 3 of 3: Set up shell") {
+	if err != nil || !strings.Contains(string(logData), "setup: complete") || !strings.Contains(string(logData), "step: entered; index=3; total=3; title=Set up shell") {
 		t.Fatalf("missing setup progress log: %s %v", logData, err)
 	}
 }
@@ -79,7 +79,7 @@ func TestGuidedStopBeforeBeamDoesNotCallAPI(t *testing.T) {
 	w.o.Yes = false
 	w.o.SkipBackup = true
 	w.c.nonInteractive = false
-	w.c.input = bufio.NewReader(strings.NewReader("y\nq\n"))
+	w.c.input = bufio.NewReader(strings.NewReader("y\n2\n"))
 	if err := w.setup(context.Background()); err == nil {
 		t.Fatal("expected user stop")
 	}

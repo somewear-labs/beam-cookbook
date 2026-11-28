@@ -11,38 +11,49 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/charmbracelet/huh"
 )
 
 type wizard struct {
-	rpcRuntimeProbe  func(context.Context) (beamRuntime, error)
-	rpcHandoff       *serviceOwner
-	runtimeProbe     func(context.Context) (beamRuntime, error)
-	preparedNode     *attachedNode
-	firmwareUpdated  bool
-	dfuHardware      string
-	dfuOnly          bool
-	firmwareRoot     string
-	newtmgrBinary    string
-	dfuPort          string
-	waitNetworkDFU   func(context.Context) error
-	waitUSBLock      func(context.Context) error
-	waitStopped      func(context.Context) error
-	checkDFUDevice   func(string) error
-	manualRecovery   func() error
-	normalUSBPort    func(context.Context, string) (string, string, error)
-	beamPaused       bool
-	lockedBeforeBeam bool
-	resumeNode       *nodeProgress
-	o                options
-	api              *localAPI
-	c                *console
-	run              commandRunner
-	output           func(context.Context, string, ...string) ([]byte, error)
-	emit             func(string)
-	handoff          *serviceOwner
-	cgroup           func(int) (string, error)
-	installRPC       func(context.Context, options, commandRunner) error
-	sessionLog       io.Writer
+	rpcRuntimeProbe       func(context.Context) (beamRuntime, error)
+	rpcHandoff            *serviceOwner
+	runtimeProbe          func(context.Context) (beamRuntime, error)
+	preparedNode          *attachedNode
+	firmwareUpdated       bool
+	exitRecoveryRequested bool
+	dfuHardware           string
+	dfuOnly               bool
+	firmwareRoot          string
+	newtmgrBinary         string
+	dfuPort               string
+	waitNetworkDFU        func(context.Context) error
+	waitUSBLock           func(context.Context) error
+	waitStopped           func(context.Context) error
+	checkDFUDevice        func(string) error
+	recoveryProbe         func() bool
+	readBeamConfig        func(context.Context) (map[string]string, error)
+	manualRecovery        func() error
+	normalUSBPort         func(context.Context, string) (string, string, error)
+	beamPaused            bool
+	autoConnectManaged    bool
+	autoConnectOriginal   *string
+	autoRegisterManaged   bool
+	autoRegisterOriginal  *string
+	autoSettingsManaged   bool
+	autoSettingsOriginal  *string
+	lockedBeforeBeam      bool
+	resumeNode            *nodeProgress
+	o                     options
+	api                   *localAPI
+	c                     *console
+	run                   commandRunner
+	output                func(context.Context, string, ...string) ([]byte, error)
+	emit                  func(string)
+	handoff               *serviceOwner
+	cgroup                func(int) (string, error)
+	installRPC            func(context.Context, options, commandRunner) error
+	sessionLog            io.Writer
 }
 
 func (w *wizard) setup(ctx context.Context) (setupErr error) {
@@ -97,26 +108,32 @@ func (w *wizard) setup(ctx context.Context) (setupErr error) {
 		return err
 	}
 	defer unlock()
-	logDir := filepath.Join(w.o.State, "logs")
-	if err := privateDir(logDir); err != nil {
-		return err
+	logPath := ""
+	if logs := runLogsFromContext(ctx); logs != nil {
+		logPath = logs.diagnostic.path
+	} else {
+		logDir := filepath.Join(w.o.State, "logs")
+		if err := privateDir(logDir); err != nil {
+			return err
+		}
+		logFile, err := os.CreateTemp(logDir, "setup-*.log")
+		if err != nil {
+			return err
+		}
+		w.sessionLog = logFile
+		defer logFile.Close()
+		logPath = logFile.Name()
 	}
-	logFile, err := os.CreateTemp(logDir, "setup-*.log")
-	if err != nil {
-		return err
-	}
-	w.sessionLog = logFile
-	defer logFile.Close()
 	defer func() {
 		if setupErr != nil {
-			w.logEvent("Setup failed: " + setupErr.Error())
+			w.logEvent("ERROR", "setup: failed; error="+setupErr.Error())
 		} else {
-			w.logEvent("Setup completed")
+			w.logEvent("INFO", "setup: complete")
 		}
 	}()
-	w.logEvent("Setup started; role=" + w.o.Role)
-	w.logEvent("Step 1 of 3: Prepare software")
-	printSection(w.c.out, "Setup log", logFile.Name())
+	w.logEvent("INFO", "setup: start; role="+w.o.Role)
+	w.logEvent("INFO", "step: entered; index=1; total=3; title=Prepare software")
+	printSection(w.c.out, "Setup log", logPath)
 	var previous receipt
 	receiptPath := filepath.Join(w.o.State, "setup.json")
 	if _, err := os.Lstat(receiptPath); err == nil {
@@ -207,6 +224,10 @@ func (w *wizard) setup(ctx context.Context) (setupErr error) {
 		return err
 	}
 	if err := w.selectWorkspace(ctx); err != nil {
+		if errors.Is(err, errWorkspaceSelectionCancelled) {
+			printSection(w.c.out, "Setup cancelled", "Run grid-shell-wizard setup to continue later.")
+			return nil
+		}
 		return err
 	}
 	account, err := w.api.account(ctx)
@@ -253,11 +274,14 @@ func (w *wizard) setup(ctx context.Context) (setupErr error) {
 	printSuccess(w.c.out, "Shell configured")
 	prepareRadio := !w.o.SkipNode
 	if prepareRadio && !w.o.Yes && !w.c.nonInteractive {
-		answer, err := w.c.ask("Set up a Node for radio? [Enter to continue, q to finish]")
-		if err != nil {
+		answer, err := w.c.choose("Set up a Node for radio?", []choice{
+			{"Set up a Node", "provision"},
+			{"Finish setup", "finish"},
+		}, "provision")
+		if err != nil && !errors.Is(err, huh.ErrUserAborted) {
 			return err
 		}
-		prepareRadio = answer == ""
+		prepareRadio = answer == "provision"
 	}
 	if prepareRadio {
 		printSection(w.c.out, "Optional Node setup")
@@ -341,7 +365,10 @@ func (w *wizard) enroll(ctx context.Context) error {
 	if err := validateApproval(status.URL); err != nil {
 		return err
 	}
-	printSection(w.c.out, "Approve this computer", "Open this URL as an organization admin:", status.URL, "Select the intended workspace. Waiting for approval...")
+	printSection(w.c.out, "Approve this computer",
+		"", "OPEN THIS APPROVAL LINK IN YOUR BROWSER", "", status.URL, "",
+		"Sign in as an organization admin and select the intended workspace.",
+		"Setup will continue here after approval.")
 	return w.task("Waiting for browser approval…", "Browser approval received", func() error {
 		return waitFor(ctx, time.Second, func() (bool, error) {
 			if err := w.api.request(ctx, "GET", "/api/auth/state", nil, &auth); err != nil {
@@ -361,6 +388,8 @@ func (w *wizard) enroll(ctx context.Context) error {
 		})
 	})
 }
+var errWorkspaceSelectionCancelled = errors.New("workspace selection cancelled")
+
 func (w *wizard) selectWorkspace(ctx context.Context) error {
 	var list workspaceList
 	if err := w.api.request(ctx, "GET", "/api/workspaces", nil, &list); err != nil {
@@ -371,12 +400,19 @@ func (w *wizard) selectWorkspace(ctx context.Context) error {
 		selected = list.Active
 	}
 	if selected == "" || (w.o.Workspace == "" && !w.c.nonInteractive && !w.o.Yes) {
-		choices := make([]choice, len(list.Workspaces))
+		if len(list.Workspaces) == 0 {
+			return errors.New("no workspaces are available to this host's Integration; check its enrollment membership")
+		}
+		choices := make([]choice, len(list.Workspaces)+1)
 		for index, space := range list.Workspaces {
 			choices[index] = choice{space.Name + " (" + space.ID + ")", space.ID}
 		}
+		choices[len(list.Workspaces)] = choice{"Cancel", "cancel"}
 		var err error
 		selected, err = w.c.choose("Choose workspace", choices, selected)
+		if selected == "cancel" || errors.Is(err, huh.ErrUserAborted) {
+			return errWorkspaceSelectionCancelled
+		}
 		if err != nil {
 			return err
 		}

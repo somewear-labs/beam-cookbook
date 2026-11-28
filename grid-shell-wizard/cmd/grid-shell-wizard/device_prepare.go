@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -67,6 +68,248 @@ func (w *wizard) stopDeviceBeam(ctx context.Context) error {
 			return fmt.Errorf("could not confirm Beam stopped; no device update was started: %w", err)
 		}
 		w.beamPaused = true
+		return nil
+	})
+}
+
+func (w *wizard) beamAutoConnectDelay(ctx context.Context) (string, bool, error) {
+	data, err := w.output(ctx, w.o.Beam, "config", "get", "device-auto-connect-delay")
+	if err != nil {
+		return "", false, err
+	}
+	value := strings.TrimSpace(ansiEscape.ReplaceAllString(string(data), ""))
+	if value == "Property 'device-auto-connect-delay' not found" {
+		return "", false, nil
+	}
+	if _, err := strconv.ParseUint(value, 10, 64); err != nil {
+		return "", false, fmt.Errorf("cannot read Beam auto-connect delay: %q", value)
+	}
+	return value, true, nil
+}
+
+func (w *wizard) restoreBeamAutoConnect(ctx context.Context) error {
+	return w.task("Restoring Beam auto-connect setting…", "Saved auto-connect setting restored for the next Beam start", func() error {
+		var err error
+		if w.autoConnectOriginal == nil {
+			err = w.run(ctx, w.o.Beam, "--non-interactive", "config", "remove", "device-auto-connect-delay")
+		} else if *w.autoConnectOriginal != "0" {
+			err = w.run(ctx, w.o.Beam, "--non-interactive", "config", "set", "device-auto-connect-delay="+*w.autoConnectOriginal)
+		}
+		if err != nil {
+			return err
+		}
+		current, present, err := w.beamAutoConnectDelay(ctx)
+		if err != nil {
+			return err
+		}
+		if w.autoConnectOriginal == nil && present || w.autoConnectOriginal != nil && (!present || current != *w.autoConnectOriginal) {
+			return errors.New("Beam auto-connect setting did not return to its saved value")
+		}
+		w.autoConnectManaged = false
+		return nil
+	})
+}
+
+var automaticDeviceSettings = []string{
+	"device-auto-connect-delay",
+	"disable-automatic-registration",
+	"apply-workspace-settings-to-device",
+}
+
+func (w *wizard) beamAutomaticConfig(ctx context.Context) (map[string]string, error) {
+	if w.readBeamConfig != nil {
+		return w.readBeamConfig(ctx)
+	}
+	data, err := exec.CommandContext(ctx, w.o.Beam, "config", "get").Output()
+	if err != nil {
+		return nil, fmt.Errorf("read Beam configuration: %w", err)
+	}
+	values := make(map[string]string)
+	for _, line := range strings.Split(string(data), "\n") {
+		key, value, ok := strings.Cut(strings.TrimSpace(ansiEscape.ReplaceAllString(line, "")), "=")
+		if !ok {
+			continue
+		}
+		for _, wanted := range automaticDeviceSettings {
+			if key == wanted {
+				values[key] = strings.TrimSpace(value)
+			}
+		}
+	}
+	return values, nil
+}
+
+func (w *wizard) disableBeamAutomaticActions(ctx context.Context) error {
+	return w.task("Disabling automatic Node actions…", "Beam auto-connect, auto-registration, and automatic settings disabled", func() error {
+		values, err := w.beamAutomaticConfig(ctx)
+		if err != nil {
+			return err
+		}
+		if value, present := values[automaticDeviceSettings[0]]; present {
+			if _, err := strconv.ParseUint(value, 10, 64); err != nil {
+				return fmt.Errorf("cannot read Beam auto-connect delay: %q", value)
+			}
+			w.autoConnectOriginal = &value
+		}
+		if value, present := values[automaticDeviceSettings[1]]; present {
+			if value != "true" && value != "false" {
+				return fmt.Errorf("cannot read Beam automatic registration setting: %q", value)
+			}
+			w.autoRegisterOriginal = &value
+		}
+		if value, present := values[automaticDeviceSettings[2]]; present {
+			if value != "true" && value != "false" {
+				return fmt.Errorf("cannot read Beam automatic settings option: %q", value)
+			}
+			w.autoSettingsOriginal = &value
+		}
+		w.autoConnectManaged = true
+		w.autoRegisterManaged = true
+		w.autoSettingsManaged = true
+		if err := w.run(ctx, w.o.Beam, "--non-interactive", "config", "set",
+			"device-auto-connect-delay=0",
+			"disable-automatic-registration=true",
+			"apply-workspace-settings-to-device=false"); err != nil {
+			return err
+		}
+		current, err := w.beamAutomaticConfig(ctx)
+		if err != nil {
+			return err
+		}
+		if current[automaticDeviceSettings[0]] != "0" || current[automaticDeviceSettings[1]] != "true" || current[automaticDeviceSettings[2]] != "false" {
+			return errors.New("Beam did not save disabled automatic Node settings")
+		}
+		return nil
+	})
+}
+
+func (w *wizard) enableBeamAutomaticActions(ctx context.Context, account string) error {
+	return w.task("Enabling automatic Node actions…", "Auto-connect, auto-registration, and workspace settings enabled", func() error {
+		if err := w.run(ctx, w.o.Beam, "--non-interactive", "config", "set",
+			"device-auto-connect-delay=5000",
+			"disable-automatic-registration=false",
+			"apply-workspace-settings-to-device=true"); err != nil {
+			return err
+		}
+		current, err := w.beamAutomaticConfig(ctx)
+		if err != nil {
+			return err
+		}
+		if current[automaticDeviceSettings[0]] != "5000" || current[automaticDeviceSettings[1]] != "false" || current[automaticDeviceSettings[2]] != "true" {
+			return errors.New("Beam did not enable automatic Node settings")
+		}
+		if err := w.stopDeviceBeam(ctx); err != nil {
+			return err
+		}
+		if err := w.startDeviceBeam(ctx, account); err != nil {
+			return err
+		}
+		w.autoConnectManaged = false
+		w.autoRegisterManaged = false
+		w.autoSettingsManaged = false
+		return nil
+	})
+}
+
+func (w *wizard) beamAutoRegistration(ctx context.Context) (string, bool, error) {
+	data, err := w.output(ctx, w.o.Beam, "config", "get", "disable-automatic-registration")
+	if err != nil {
+		return "", false, err
+	}
+	value := strings.TrimSpace(ansiEscape.ReplaceAllString(string(data), ""))
+	if value == "Property 'disable-automatic-registration' not found" {
+		return "", false, nil
+	}
+	if value != "true" && value != "false" {
+		return "", false, fmt.Errorf("cannot read Beam automatic registration setting: %q", value)
+	}
+	return value, true, nil
+}
+
+func (w *wizard) restoreBeamAutoRegistration(ctx context.Context) error {
+	return w.task("Restoring Beam auto-registration setting…", "Saved auto-registration setting restored for the next Beam start", func() error {
+		var err error
+		if w.autoRegisterOriginal == nil {
+			err = w.run(ctx, w.o.Beam, "--non-interactive", "config", "remove", "disable-automatic-registration")
+		} else if *w.autoRegisterOriginal != "true" {
+			err = w.run(ctx, w.o.Beam, "--non-interactive", "config", "set", "disable-automatic-registration="+*w.autoRegisterOriginal)
+		}
+		if err != nil {
+			return err
+		}
+		current, present, err := w.beamAutoRegistration(ctx)
+		if err != nil {
+			return err
+		}
+		if w.autoRegisterOriginal == nil && present || w.autoRegisterOriginal != nil && (!present || current != *w.autoRegisterOriginal) {
+			return errors.New("Beam auto-registration setting did not return to its saved value")
+		}
+		w.autoRegisterManaged = false
+		return nil
+	})
+}
+
+func (w *wizard) beamAutoSettings(ctx context.Context) (string, bool, error) {
+	data, err := w.output(ctx, w.o.Beam, "config", "get", "apply-workspace-settings-to-device")
+	if err != nil {
+		return "", false, err
+	}
+	value := strings.TrimSpace(ansiEscape.ReplaceAllString(string(data), ""))
+	if value == "Property 'apply-workspace-settings-to-device' not found" {
+		return "", false, nil
+	}
+	if value != "true" && value != "false" {
+		return "", false, fmt.Errorf("cannot read Beam automatic settings option: %q", value)
+	}
+	return value, true, nil
+}
+
+func (w *wizard) requireManualBeamSettings(ctx context.Context) error {
+	help, err := w.output(ctx, w.o.Beam, "--help")
+	if err != nil {
+		return err
+	}
+	if !strings.Contains(string(help), "--no-apply-workspace-settings-to-device") {
+		return errors.New("this Beam build lacks automatic workspace settings controls; install the Beam build bundled with the wizard")
+	}
+	return nil
+}
+
+func (w *wizard) enableBeamAutoSettingsForProvision(ctx context.Context) error {
+	return w.task("Enabling workspace settings for provisioning…", "Workspace settings enabled for final apply", func() error {
+		if err := w.run(ctx, w.o.Beam, "--non-interactive", "config", "set", "apply-workspace-settings-to-device=true"); err != nil {
+			return err
+		}
+		value, present, err := w.beamAutoSettings(ctx)
+		if err != nil {
+			return err
+		}
+		if !present || value != "true" {
+			return errors.New("Beam did not save enabled workspace settings")
+		}
+		return nil
+	})
+}
+
+func (w *wizard) restoreBeamAutoSettings(ctx context.Context) error {
+	return w.task("Restoring Beam automatic settings…", "Saved automatic settings restored for the next Beam start", func() error {
+		var err error
+		if w.autoSettingsOriginal == nil {
+			err = w.run(ctx, w.o.Beam, "--non-interactive", "config", "remove", "apply-workspace-settings-to-device")
+		} else if *w.autoSettingsOriginal != "false" {
+			err = w.run(ctx, w.o.Beam, "--non-interactive", "config", "set", "apply-workspace-settings-to-device="+*w.autoSettingsOriginal)
+		}
+		if err != nil {
+			return err
+		}
+		current, present, err := w.beamAutoSettings(ctx)
+		if err != nil {
+			return err
+		}
+		if w.autoSettingsOriginal == nil && present || w.autoSettingsOriginal != nil && (!present || current != *w.autoSettingsOriginal) {
+			return errors.New("Beam automatic settings option did not return to its saved value")
+		}
+		w.autoSettingsManaged = false
 		return nil
 	})
 }
@@ -322,6 +565,11 @@ func (w *wizard) lockNodeBeforeBeam(ctx context.Context) error {
 	}
 	w.o.Serial = serial
 	w.o.USBPort = port
+	if w.resumeNode != nil && w.resumeNode.Phase == "usb-lock-requested" {
+		w.lockedBeforeBeam = true
+		w.emit("USB lock was requested in the prior run; skipping a repeated reboot")
+		return nil
+	}
 	if err := w.c.confirm("Apply USB lock to Node "+serial+" before Beam starts? It will reboot.", w.o.Yes); err != nil {
 		return err
 	}
@@ -354,6 +602,14 @@ func (w *wizard) lockNodeBeforeBeam(ctx context.Context) error {
 		return err
 	}
 	w.lockedBeforeBeam = true
+	if w.resumeNode != nil && w.resumeNode.Phase == "dfu-complete" {
+		progress := *w.resumeNode
+		progress.Phase = "usb-lock-requested"
+		if err := writeJSON(filepath.Join(w.o.State, "node-progress.json"), progress); err != nil {
+			return err
+		}
+		w.resumeNode = &progress
+	}
 	return nil
 }
 
@@ -465,7 +721,7 @@ func (w *wizard) flashStartingFirmware(ctx context.Context, account string) erro
 	}
 	if !w.c.nonInteractive {
 		printSection(w.c.out, "After DFU", "Shut off the Node now and keep USB connected. Leave it off until the wizard asks you to turn it on.")
-		if err := w.c.confirm("Confirm the Node is off and connected by USB", w.o.Yes); err != nil {
+		if err := w.c.confirm("Confirm the Node is off and connected by USB", false); err != nil {
 			return err
 		}
 	}
@@ -577,13 +833,17 @@ func (w *wizard) prepareNode(ctx context.Context, account string) error {
 		return err
 	}
 	printStatus(w.c.out, "USB port: "+port)
-	help, helpErr := w.output(ctx, w.o.Beam, "config", "reset-defaults", "--help")
-	if helpErr == nil && containsFlag(help, "--usb-port") && containsFlag(help, "--restart-beam") && containsFlag(help, "--type") {
-		if err := w.run(ctx, w.o.Beam, "--non-interactive", "config", "reset-defaults", "--type", "grid", "--usb-port", port, "--restart-beam"); err != nil {
-			return err
-		}
+	if w.autoConnectManaged {
+		w.emit("Beam auto-connect paused; using the selected USB port explicitly")
 	} else {
-		w.emit("Grid preset unavailable in this Beam build; using an explicit USB connection")
+		help, helpErr := w.output(ctx, w.o.Beam, "config", "reset-defaults", "--help")
+		if helpErr == nil && containsFlag(help, "--usb-port") && containsFlag(help, "--restart-beam") && containsFlag(help, "--type") {
+			if err := w.run(ctx, w.o.Beam, "--non-interactive", "config", "reset-defaults", "--type", "grid", "--usb-port", port, "--restart-beam"); err != nil {
+				return err
+			}
+		} else {
+			w.emit("Grid preset unavailable in this Beam build; using an explicit USB connection")
+		}
 	}
 	if err := w.waitContext(ctx, account); err != nil {
 		return err
@@ -653,19 +913,26 @@ func (w *wizard) prepareNode(ctx context.Context, account string) error {
 	if err := w.step(6, 9, "Connect USB"); err != nil {
 		return err
 	}
+	if err := w.assertNode(ctx); err != nil {
+		if err := w.task("Connecting Node over USB…", "USB connection requested", func() error {
+			if err := w.run(ctx, w.o.Beam, "device", "connect", "--usb", port); err != nil {
+				var network networkState
+				if probeErr := w.api.request(ctx, "GET", "/api/device/network", nil, &network); probeErr == nil && network.ConnectionState == "Connected" && network.Serial == w.o.Serial {
+					return nil
+				}
+				return err
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
 	rediscovered, err := w.waitSelectedNode(ctx)
 	if err != nil {
 		return err
 	}
 	if rediscovered.ConnectedUSBPort != nil && rediscovered.ConnectedUSBPort.Path != "" {
 		port = rediscovered.ConnectedUSBPort.Path
-	}
-	if err := w.assertNode(ctx); err != nil {
-		if err := w.task("Connecting Node over USB…", "USB connection requested", func() error {
-			return w.run(ctx, w.o.Beam, "device", "connect", "--usb", port)
-		}); err != nil {
-			return err
-		}
 	}
 	if err := w.step(7, 9, "Power on and verify Node"); err != nil {
 		return err

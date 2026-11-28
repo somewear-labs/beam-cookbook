@@ -12,10 +12,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/charmbracelet/huh"
 )
 
 type upgradeOptions struct {
@@ -192,12 +195,16 @@ func (w *wizard) upgradeRPCOwner(ctx context.Context) error {
 }
 
 func (w *wizard) upgrade(ctx context.Context, u upgradeOptions) error {
+	w.o.AutoProgress = true
 	printSection(w.c.out, "Grid Remote Shell", "Software upgrade")
 	if err := w.step(1, 3, "Check existing setup and release"); err != nil {
 		return err
 	}
 	saved, err := upgradeState(w.o.State)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("Grid Shell is not set up. To install Beam and Grid Shell, run grid-shell-wizard setup")
+		}
 		return err
 	}
 	w.o.Role, w.o.Beam, w.o.RPC, w.o.Workspace, w.o.Port = saved.Role, saved.Beam, saved.RPC, saved.Workspace, saved.Port
@@ -206,16 +213,23 @@ func (w *wizard) upgrade(ctx context.Context, u upgradeOptions) error {
 	}
 	oldBeam, err := ownedUpgradePackage(w.o.State, saved.Beam)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("the saved Beam installation is missing. To reinstall, run grid-shell-wizard setup --role %s", saved.Role)
+		}
 		return err
 	}
 	oldRPC, err := ownedUpgradePackage(w.o.State, saved.RPC)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("the saved Grid Shell installation is missing. To reinstall, run grid-shell-wizard setup --role %s", saved.Role)
+		}
 		return err
 	}
 	if err := w.upgradeContext(ctx, saved); err != nil {
 		return err
 	}
 	root := u.Bundle
+	var wizardUpdate *launcherUpdate
 	if root == "" {
 		exe, err := os.Executable()
 		if err != nil {
@@ -225,15 +239,24 @@ func (w *wizard) upgrade(ctx context.Context, u upgradeOptions) error {
 		if err != nil {
 			return err
 		}
-		var cleanup func()
+		var downloaded downloadedUpgrade
 		err = w.task("Downloading upgrade files…", "Upgrade files downloaded", func() error {
-			root, cleanup, err = downloadUpgradeBundle(ctx, server, saved.Role)
+			downloaded, err = downloadUpgradeBundle(ctx, server, saved.Role)
 			return err
 		})
 		if err != nil {
 			return err
 		}
-		defer cleanup()
+		defer downloaded.cleanup()
+		root = downloaded.bundle
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		wizardUpdate, err = planLauncherUpdate(home, exe, downloaded)
+		if err != nil {
+			return err
+		}
 	}
 	root, err = filepath.Abs(root)
 	if err != nil {
@@ -245,23 +268,73 @@ func (w *wizard) upgrade(ctx context.Context, u upgradeOptions) error {
 	}
 	beamChanged := oldBeam.SHA256 != bundle.Beam.SHA256 || oldBeam.Command != bundle.Beam.Command
 	rpcChanged := oldRPC.SHA256 != bundle.GridShell.SHA256 || oldRPC.Command != bundle.GridShell.Command
-	if !beamChanged && !rpcChanged {
-		printSuccess(w.c.out, "Everything is up to date")
+	if !beamChanged && !rpcChanged && wizardUpdate == nil {
+		printSuccess(w.c.out, "No updates available")
 		return nil
 	}
+	var release struct {
+		BeamVersion string `json:"beamVersion"`
+		RPCBuild    string `json:"rpcBuild"`
+	}
+	if err := readJSON(filepath.Join(filepath.Dir(root), "grid-shell-wizard.json"), &release); err != nil {
+		release.BeamVersion, release.RPCBuild = "", ""
+	}
 	changes := []string{}
+	if wizardUpdate != nil {
+		changes = append(changes, "Grid Shell Wizard: "+wizardUpdate.from+" → "+wizardUpdate.to)
+	}
 	if beamChanged {
-		changes = append(changes, "Beam")
+		installed := beamVersionHash.ReplaceAllString(executableVersion(ctx, saved.Beam), " (${1})")
+		if !previewBeamVersion.MatchString(installed) || !previewBeamVersion.MatchString(release.BeamVersion) {
+			installed, release.BeamVersion = "", ""
+		}
+		changes = append(changes, upgradeChange("Beam", installed, release.BeamVersion, oldBeam, bundle.Beam))
 	}
 	if rpcChanged {
-		changes = append(changes, "Grid Shell")
+		installed, incoming := "", ""
+		if digest, err := executableHash(saved.RPC); err == nil && shortBuildHash.MatchString(release.RPCBuild) {
+			installed, incoming = "build ("+digest[:12]+")", "build ("+release.RPCBuild+")"
+		}
+		changes = append(changes, upgradeChange("Grid Shell", installed, incoming, oldRPC, bundle.GridShell))
 	}
 	printSection(w.c.out, "Available updates", changes...)
 	if u.Check {
 		return nil
 	}
-	if err := w.c.confirm("Apply these software updates?", w.o.Yes); err != nil {
-		return err
+	if !w.o.Yes {
+		action, err := w.c.choose("Apply these software updates?", []choice{
+			{"Update", "update"},
+			{"Cancel", "cancel"},
+		}, "cancel")
+		if err != nil && !errors.Is(err, huh.ErrUserAborted) {
+			return err
+		}
+		if action != "update" {
+			fmt.Fprintln(w.c.out, "Upgrade cancelled.")
+			return nil
+		}
+	}
+	if wizardUpdate != nil {
+		var releaseLock func()
+		if err := w.task("Preparing the wizard update…", "Wizard update verified", func() error {
+			var err error
+			releaseLock, err = wizardUpdate.stage(ctx)
+			return err
+		}); err != nil {
+			if releaseLock != nil {
+				releaseLock()
+			}
+			return err
+		}
+		defer releaseLock()
+		bundle.root = filepath.Join(filepath.Dir(wizardUpdate.next), "bundle")
+		if !beamChanged && !rpcChanged {
+			if err := wizardUpdate.activate(); err != nil {
+				return err
+			}
+			printSuccess(w.c.out, "Grid Shell Wizard updated")
+			return nil
+		}
 	}
 	unlock, err := lockState(w.o.State)
 	if err != nil {
@@ -376,9 +449,26 @@ func (w *wizard) upgrade(ctx context.Context, u upgradeOptions) error {
 	if err := writeJSON(filepath.Join(w.o.State, "setup.json"), saved); err != nil {
 		return err
 	}
+	if wizardUpdate != nil {
+		if err := wizardUpdate.activate(); err != nil {
+			return fmt.Errorf("Beam and Grid Shell upgrade complete, but the wizard could not be updated: %w", err)
+		}
+		printSuccess(w.c.out, "Grid Shell Wizard updated")
+	}
 	printSuccess(w.c.out, "Upgrade complete")
 	printSection(w.c.out, "Configuration preserved", "Identity, workspace, webhook, and optional Node settings retained.")
 	return nil
+}
+
+var previewBeamVersion = regexp.MustCompile(`^[0-9][0-9A-Za-z.+-]{0,127} \([0-9a-fA-F]{7,12}\)$`)
+var shortBuildHash = regexp.MustCompile(`^[0-9a-f]{12}$`)
+var releaseIDPattern = regexp.MustCompile(`^[0-9]{8}(T[0-9]{6}Z)?$`)
+
+func upgradeChange(label, installed, incoming string, old, next nativePackage) string {
+	if installed == "" || incoming == "" || installed == incoming {
+		installed, incoming = "package ("+old.SHA256[:12]+")", "package ("+next.SHA256[:12]+")"
+	}
+	return fmt.Sprintf("%s: %s → %s", label, installed, incoming)
 }
 
 func upgradeURL(raw string) (*url.URL, error) {
@@ -415,10 +505,24 @@ func configuredUpgradeServer(executable, override string) (string, error) {
 		return "", errors.New("wizard configuration is too large")
 	}
 	var config struct {
-		FileServer string `json:"fileServer"`
+		FileServer    string `json:"fileServer"`
+		WizardVersion string `json:"wizardVersion"`
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
 		return "", err
+	}
+	if config.WizardVersion != "" {
+		hashLength := 12
+		if _, hash, ok := strings.Cut(config.WizardVersion, "+sha256."); ok && shaPattern.MatchString(hash) {
+			hashLength = 64
+		}
+		actual, err := versionForExecutable(executable, hashLength)
+		if err != nil {
+			return "", err
+		}
+		if actual != config.WizardVersion {
+			return "", errors.New("installed wizard version differs from release metadata")
+		}
 	}
 	_, err = upgradeURL(config.FileServer)
 	return strings.TrimRight(config.FileServer, "/"), err
@@ -437,13 +541,18 @@ func upgradeClient() *http.Client {
 		return nil
 	}}
 }
-func downloadUpgradeBundle(ctx context.Context, server, role string) (string, func(), error) {
-	noop := func() {}
-	if _, err := upgradeURL(server); err != nil {
-		return "", noop, err
+type downloadedUpgrade struct {
+	bundle, archive, checksum string
+	cleanup                   func()
+}
+
+func downloadUpgradeBundle(ctx context.Context, server, role string) (downloadedUpgrade, error) {
+	parsed, err := upgradeURL(server)
+	if err != nil {
+		return downloadedUpgrade{}, err
 	}
 	if role != "remote" && role != "operator" {
-		return "", noop, errors.New("invalid upgrade role")
+		return downloadedUpgrade{}, errors.New("invalid upgrade role")
 	}
 	client := upgradeClient()
 	defer client.CloseIdleConnections()
@@ -469,23 +578,36 @@ func downloadUpgradeBundle(ctx context.Context, server, role string) (string, fu
 		}
 		return nil
 	}
+	base := strings.TrimRight(server, "/")
+	if strings.HasSuffix(strings.TrimRight(parsed.EscapedPath(), "/"), "/latest") {
+		var pointer strings.Builder
+		if err := get(base+"/release.txt", 128, &pointer); err != nil {
+			return downloadedUpgrade{}, fmt.Errorf("could not resolve the latest release: %w", err)
+		}
+		release := strings.TrimSuffix(pointer.String(), "\n")
+		if !releaseIDPattern.MatchString(release) {
+			return downloadedUpgrade{}, errors.New("invalid latest release ID")
+		}
+		base = strings.TrimSuffix(base, "/latest") + "/" + release
+	}
 	name := runtime.GOOS + "-" + runtime.GOARCH + ".tar.gz"
-	source := strings.TrimRight(server, "/") + "/" + name
+	source := base + "/" + name
 	var checksum strings.Builder
 	if err := get(source+".sha256", 4096, &checksum); err != nil {
-		return "", noop, err
+		return downloadedUpgrade{}, err
 	}
 	fields := strings.Fields(checksum.String())
 	if len(fields) == 0 || !shaPattern.MatchString(fields[0]) {
-		return "", noop, errors.New("invalid release checksum")
+		return downloadedUpgrade{}, errors.New("invalid release checksum")
 	}
 	stage, err := os.MkdirTemp("", "grid-shell-upgrade-*")
 	if err != nil {
-		return "", noop, err
+		return downloadedUpgrade{}, err
 	}
 	cleanup := func() { os.RemoveAll(stage) }
-	fail := func(err error) (string, func(), error) { cleanup(); return "", noop, err }
-	archive, err := os.OpenFile(filepath.Join(stage, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	fail := func(err error) (downloadedUpgrade, error) { cleanup(); return downloadedUpgrade{}, err }
+	archivePath := filepath.Join(stage, name)
+	archive, err := os.OpenFile(archivePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return fail(err)
 	}
@@ -505,5 +627,5 @@ func downloadUpgradeBundle(ctx context.Context, server, role string) (string, fu
 	if err := outer.extract(nativePackage{Source: name, SHA256: fields[0], Command: "grid-shell-wizard"}, extracted); err != nil {
 		return fail(err)
 	}
-	return filepath.Join(extracted, "bundle"), cleanup, nil
+	return downloadedUpgrade{bundle: filepath.Join(extracted, "bundle"), archive: archivePath, checksum: fields[0], cleanup: cleanup}, nil
 }

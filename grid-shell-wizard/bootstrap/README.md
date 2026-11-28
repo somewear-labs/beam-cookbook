@@ -28,6 +28,21 @@ when invoked through its PATH symlink. No bundle directory or checksum prompt
 is required. The bootstrap retains old version directories, preserves unmanaged
 commands, resumes partial downloads, and adds PATH configuration for Bash/Zsh.
 
+The downloader writes a private, timestamped activity log at
+`~/.somewear/grid-shell/log/wizard-bootstrap.log`. It rotates at 5 MiB and keeps
+three older logs. The wizard writes separate `wizard-output.log` and
+`wizard-diagnostic.log` files there. The downloader prints its log path when it starts.
+
+Use `--cleanup` when disk space is tight. It removes older managed wizard
+downloads and releases before downloading and again after installation. The
+active wizard and the release being installed are preserved; Beam data and
+backups are untouched. For a wizard refresh without setup:
+
+```sh
+curl -fsSL "$FILE_SERVER/install.sh" | sh -s -- setup \
+  --file-server "$FILE_SERVER" --cleanup --install-only
+```
+
 To request a backup explicitly when handing off:
 
 ```sh
@@ -68,6 +83,16 @@ python3 -m http.server 8768 --bind 127.0.0.1 --directory /path/to/grid-shell-rel
 Use `http://127.0.0.1:8768` as the file-server URL on that computer. Publishing to
 an existing shared server remains a separate release action.
 
+For a stable release URL, build each dated release with `--file-server`
+set to its own URL and `--update-server` set to the sibling `latest` URL.
+Serve a copy of the bootstrap with its default server set to that `latest`
+URL. After verifying the dated archives and checksums, publish
+`latest/release.txt` with the release folder name (`YYYYMMDD` or
+`YYYYMMDDTHHMMSSZ`) on one line and caching disabled. Each install or upgrade
+reads this file once and uses the same dated folder for the checksum and
+archive. To promote or roll back a release, replace the pointer with the
+verified release folder name.
+
 ## Upgrade an existing shell installation
 
 ```sh
@@ -88,7 +113,8 @@ Beam matches those settings before backup or service changes. Unchanged
 packages are a no-op. The direct `grid-shell-wizard upgrade` command downloads
 the same platform archive and `.sha256` from the installed configuration's
 `fileServer`; the publisher needs no extra update manifest. Direct upgrades
-use the current wizard. Bootstrap upgrades refresh the wizard first, so
+switch the managed wizard launchers after software verification. Bootstrap
+upgrades refresh the wizard first, so
 `--check` through bootstrap can update the wizard while leaving Beam/RPC alone.
 
 Upgrade offers a backup by default; `--yes` accepts it and `--skip-backup`

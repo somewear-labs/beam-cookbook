@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -131,8 +133,25 @@ func TestUpgradeNoopAndCheckDoNotChangeInstallation(t *testing.T) {
 func TestUpgradeRPCOnlyPreservesConfigurationAndDoesNotRestartBeam(t *testing.T) {
 	f := newUpgradeFixture(t)
 	f.change(t, false, true)
+	f.w.o.Yes = false
+	f.w.c.nonInteractive = false
+	f.w.c.input = bufio.NewReader(strings.NewReader("update\n"))
+	var output bytes.Buffer
+	f.w.c.out = &output
+	incomingBuild := digest([]byte("new RPC"))[:12]
+	if err := writeJSON(filepath.Join(filepath.Dir(f.bundle.root), "grid-shell-wizard.json"), map[string]string{"rpcBuild": incomingBuild}); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.w.upgrade(context.Background(), upgradeOptions{Bundle: f.bundle.root}); err != nil {
 		t.Fatal(err)
+	}
+	installedBuild, err := executableHash(f.saved.RPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Grid Shell: build (" + installedBuild[:12] + ") → build (" + incomingBuild + ")"; !strings.Contains(output.String(), want) ||
+		strings.Contains(output.String(), "Continue to Back up") {
+		t.Fatalf("upgrade preview: %s", output.String())
 	}
 	expected := f.saved
 	expected.RPC = filepath.Join(f.w.o.State, "software", f.bundle.GridShell.SHA256, "rpc")
@@ -286,7 +305,7 @@ func TestUpgradeRemoteUsesOnlyItsExistingService(t *testing.T) {
 	}
 }
 func TestUpgradeDownloadVerifiesOuterRelease(t *testing.T) {
-	for _, kind := range []string{"valid", "checksum", "link", "oversized-checksum"} {
+	for _, kind := range []string{"valid", "latest", "invalid-latest", "checksum", "link", "oversized-checksum"} {
 		t.Run(kind, func(t *testing.T) {
 			b, _ := nativeFixture(t)
 			files := map[string]string{"grid-shell-wizard": "wizard"}
@@ -306,8 +325,24 @@ func TestUpgradeDownloadVerifiesOuterRelease(t *testing.T) {
 			if kind == "oversized-checksum" {
 				checksum = strings.Repeat("a", 4097)
 			}
+			var pointerReads atomic.Int32
+			latest := kind == "latest" || kind == "invalid-latest"
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				expected := "/" + runtime.GOOS + "-" + runtime.GOARCH + ".tar.gz"
+				if latest {
+					expected = "/20261128T171201Z" + expected
+					if r.URL.Path == "/latest/release.txt" {
+						reads := pointerReads.Add(1)
+						if kind == "invalid-latest" {
+							fmt.Fprintln(w, "../20261128")
+						} else if reads == 1 {
+							fmt.Fprintln(w, "20261128T171201Z")
+						} else {
+							fmt.Fprintln(w, "20261129")
+						}
+						return
+					}
+				}
 				switch r.URL.Path {
 				case expected + ".sha256":
 					fmt.Fprintln(w, checksum)
@@ -319,9 +354,19 @@ func TestUpgradeDownloadVerifiesOuterRelease(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			root, cleanup, err := downloadUpgradeBundle(context.Background(), server.URL, "operator")
-			defer cleanup()
-			if kind != "valid" {
+			base := server.URL
+			if latest {
+				base += "/latest/"
+			}
+			downloaded, err := downloadUpgradeBundle(context.Background(), base, "operator")
+			if downloaded.cleanup != nil {
+				defer downloaded.cleanup()
+			}
+			root := downloaded.bundle
+			if latest && pointerReads.Load() != 1 {
+				t.Fatalf("read latest pointer %d times", pointerReads.Load())
+			}
+			if kind != "valid" && kind != "latest" {
 				if err == nil {
 					t.Fatal("accepted invalid outer release")
 				}
@@ -355,6 +400,23 @@ func TestUpgradeDownloadURLAndConfiguration(t *testing.T) {
 	if err != nil || server != "https://example.com/releases" {
 		t.Fatal(server, err)
 	}
+	version, err := programVersionForExecutable(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := fmt.Sprintf(`{"schemaVersion":1,"fileServer":"https://example.com/releases/","wizardVersion":%q}`, version)
+	if err := os.WriteFile(filepath.Join(root, "grid-shell-wizard.json"), []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := configuredUpgradeServer(exe, ""); err != nil {
+		t.Fatalf("matching version rejected: %v", err)
+	}
+	if err := os.WriteFile(exe, []byte("different wizard"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := configuredUpgradeServer(exe, ""); err == nil || !strings.Contains(err.Error(), "version differs") {
+		t.Fatalf("mismatched version accepted: %v", err)
+	}
 	client := upgradeClient()
 	defer client.CloseIdleConnections()
 	request, _ := http.NewRequest("GET", "http://127.0.0.1", nil)
@@ -379,6 +441,43 @@ func TestUpgradeRequiresCompletedNativeReceipt(t *testing.T) {
 		t.Fatal("adopted legacy installation")
 	}
 }
+func TestUpgradeAfterUninstallPointsToSetup(t *testing.T) {
+	f := newUpgradeFixture(t)
+	for _, command := range []string{f.saved.Beam, f.saved.RPC} {
+		if err := os.Remove(command); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := f.w.upgrade(context.Background(), upgradeOptions{})
+	if err == nil || !strings.Contains(err.Error(), "run grid-shell-wizard setup") {
+		t.Fatalf("missing reinstall guidance: %v", err)
+	}
+	if len(f.commands) != 0 {
+		t.Fatalf("upgrade ran commands after uninstall: %v", f.commands)
+	}
+	for _, p := range []nativePackage{f.bundle.Beam, f.bundle.GridShell} {
+		if err := os.RemoveAll(filepath.Join(f.w.o.State, "software", p.SHA256)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+	if err := executeUninstall(context.Background(), []string{"--yes"}, home, f.w.o.State, f.w.c); err != nil {
+		t.Fatal(err)
+	}
+	var archived receipt
+	if err := readJSON(filepath.Join(f.w.o.State, "setup-before-uninstall.json"), &archived); err != nil || archived != f.saved {
+		t.Fatalf("uninstall did not preserve the receipt: %+v (%v)", archived, err)
+	}
+	if _, err := loadSetup(f.w.o.State); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("uninstall left the receipt active: %v", err)
+	}
+}
+
 func TestUpgradeReceiptUnchangedOnInstallerFailure(t *testing.T) {
 	f := newUpgradeFixture(t)
 	f.change(t, true, false)

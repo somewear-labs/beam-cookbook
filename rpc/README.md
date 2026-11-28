@@ -2,10 +2,6 @@
 
 Execute shell commands over the Somewear Grid network. The shell sends protobuf `Envelope` messages through Beam's GridDatagram API and receives replies through its webhook.
 
-## Architecture
-
-<img width="3180" height="1827" alt="image" src="https://github.com/user-attachments/assets/898cf5a9-42f9-490e-81be-f276ca9f0e1e" />
-
 ## Wire format
 
 Each shell GridDatagram carries a proto-serialized `Envelope`:
@@ -39,7 +35,7 @@ beam workspace list
 # Activate the shared workspace (do this on both machines)
 beam workspace activate --name "My Workspace"
 # or by ID:
-beam workspace activate --id 39054
+beam workspace activate --id WORKSPACE_ID
 ```
 
 The shell and server query the active workspace from Beam.
@@ -133,8 +129,8 @@ These flags do not change daemon-wide settings or other application traffic.
 
 ### Local machine — one-shot send
 ```bash
-./rpc send --workspace 39054 "uptime"
-./rpc send --workspace 39054 "df -h"
+./rpc send --workspace WORKSPACE_ID "uptime"
+./rpc send --workspace WORKSPACE_ID "df -h"
 ```
 
 ## Supported platforms
@@ -175,7 +171,7 @@ Requires Go 1.22+ and (for `make proto`) `protoc` with `protoc-gen-go`.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--workspace` | `39054` | Somewear workspace ID |
+| `--workspace` *(send)* | None | Specify a workspace ID or a target user ID |
 | `--beam-url` | `http://localhost:9091` | Beam REST API |
 | `--port` *(server)* | `9091` | Beam webhook port on remote |
 | `--webhook-port` *(shell)* | `8080` | Local port for receiving responses |
@@ -237,7 +233,7 @@ Beam's radio-only package transfer path.
 /script stage ./ping-sweep.sh
 Script staged: <script-id>
 
-/script execute <script-id> --interface eth0
+/script execute <script-id> eth0
 Run: <run-id> (exit 0, timed out: false)
 
 /script output <run-id>
