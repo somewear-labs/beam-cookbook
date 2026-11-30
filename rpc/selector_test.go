@@ -18,6 +18,7 @@ func TestApplySelectorKey(t *testing.T) {
 	}{
 		{name: "down", selected: 0, key: []byte{'j'}, want: 1, action: selectorContinue},
 		{name: "down arrow", selected: 1, key: []byte{0x1b, '[', 'B'}, want: 2, action: selectorContinue},
+		{name: "application mode down arrow", selected: 1, key: []byte{0x1b, 'O', 'B'}, want: 2, action: selectorContinue},
 		{name: "down wraps", selected: 2, key: []byte{'j'}, want: 0, action: selectorContinue},
 		{name: "up wraps", selected: 0, key: []byte{'k'}, want: 2, action: selectorContinue},
 		{name: "up arrow", selected: 2, key: []byte{0x1b, '[', 'A'}, want: 1, action: selectorContinue},

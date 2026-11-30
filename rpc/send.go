@@ -17,11 +17,12 @@ func runSend(args []string) {
 	fs.Parse(args)
 
 	if *workspace == 0 && *targetUserID == 0 {
-		*workspace = defaultWorkspaceID
+		fmt.Fprintln(os.Stderr, "specify --workspace or --target-user-id")
+		os.Exit(1)
 	}
 
 	if fs.NArg() == 0 {
-		fmt.Fprintln(os.Stderr, "usage: rpc send [--workspace N] <command>")
+		fmt.Fprintln(os.Stderr, "usage: rpc send (--workspace N | --target-user-id N) <command>")
 		os.Exit(1)
 	}
 

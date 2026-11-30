@@ -13,9 +13,11 @@ import (
 )
 
 type shellSlashCommands struct {
-	stdout io.Writer
-	stderr io.Writer
-	ping   func()
+	stdout      io.Writer
+	stderr      io.Writer
+	ping        func()
+	script      func(string)
+	diagnostics *bool
 }
 
 func (c shellSlashCommands) handle(command string) bool {
@@ -33,8 +35,14 @@ func (c shellSlashCommands) handle(command string) bool {
 		}
 		fmt.Fprintln(c.stdout, "Grid Remote Shell commands:")
 		fmt.Fprintln(c.stdout, "  /ping                Measure a Grid round trip to the selected target")
+		fmt.Fprintln(c.stdout, "  /script stage|execute|output   Stage scripts, run them, retrieve results")
+		fmt.Fprintln(c.stdout, "  /diagnostics [on|off]  Toggle request and timing details")
 		fmt.Fprintln(c.stdout, "  /help                Show this help")
 		fmt.Fprintln(c.stdout, "  exit, quit           Close the shell")
+	case "/script":
+		if c.script != nil {
+			c.script(arguments)
+		}
 	case "/ping":
 		if arguments != "" {
 			fmt.Fprintln(c.stderr, "usage: /ping")
@@ -42,6 +50,27 @@ func (c shellSlashCommands) handle(command string) bool {
 		}
 		if c.ping != nil {
 			c.ping()
+		}
+	case "/diagnostics":
+		if c.diagnostics == nil {
+			fmt.Fprintln(c.stderr, "diagnostics unavailable")
+			return true
+		}
+		switch arguments {
+		case "":
+			*c.diagnostics = !*c.diagnostics
+		case "on":
+			*c.diagnostics = true
+		case "off":
+			*c.diagnostics = false
+		default:
+			fmt.Fprintln(c.stderr, "usage: /diagnostics [on|off]")
+			return true
+		}
+		if *c.diagnostics {
+			fmt.Fprintln(c.stdout, "Diagnostics on.")
+		} else {
+			fmt.Fprintln(c.stdout, "Diagnostics off.")
 		}
 	default:
 		fmt.Fprintf(c.stderr, "unknown Grid Remote Shell command: %s (try /help)\n", name)
@@ -114,7 +143,9 @@ func doPing(
 				fmt.Fprintf(stdout, "  round trip       wall %s · computed %s\n", formatPingDuration(timings.roundTripWall), formatPingDuration(timings.roundTripComputed))
 				fmt.Fprintf(stdout, "  clock offset     %s (%s)\n", formatSignedPingDuration(timings.clockOffset), clockOffsetDirection(timings.clockOffset))
 				requestPackageSentAt := time.Unix(ping.GetClientPackageSendUnixSeconds(), 0)
-				if ping.GetClientPackageSendUnixSeconds() > 0 && ping.GetClientAccountId() > 0 && !inbound.packageSentAt.IsZero() {
+				if inbound.grid {
+					fmt.Fprintf(stdout, "  datagrams        request %s · response %s\n", inbound.inResponseTo, inbound.datagramID)
+				} else if ping.GetClientPackageSendUnixSeconds() > 0 && ping.GetClientAccountId() > 0 && !inbound.packageSentAt.IsZero() {
 					fmt.Fprintf(
 						stdout,
 						"  datagrams        request %s · response %s\n",

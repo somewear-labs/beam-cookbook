@@ -19,8 +19,7 @@ import (
 var beamHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
 const (
-	defaultBeamURL     = "http://localhost:9091"
-	defaultWorkspaceID = 39054
+	defaultBeamURL = "http://localhost:9091"
 
 	// EnvelopeNamespace is stamped on every outbound Envelope and checked on every
 	// inbound one. Any IPv4Datagram that doesn't carry this exact value is discarded
@@ -164,6 +163,10 @@ func fetchUserIDFromPayloads(beamURL, direction, field string) int64 {
 type WebhookEnvelope struct {
 	Envelope      *rpcpb.Envelope
 	SourceUserID  int64
+	WorkspaceID   int
+	Grid          bool
+	DatagramID    json.RawMessage
+	InResponseTo  json.RawMessage
 	PackageSentAt time.Time
 	ReceivedAt    time.Time
 }
@@ -172,6 +175,10 @@ type WebhookEnvelope struct {
 type inboundEnvelope struct {
 	envelope      *rpcpb.Envelope
 	sourceUserID  int64
+	workspaceID   int
+	grid          bool
+	datagramID    json.RawMessage
+	inResponseTo  json.RawMessage
 	packageSentAt time.Time
 	receivedAt    time.Time
 }
@@ -186,12 +193,16 @@ func parseWebhookEnvelopesWithSender(body []byte) []*WebhookEnvelope {
 			SenderId            string `json:"senderId"`
 			// Beam emits the sender under account.id.
 			Account struct {
-				ID string `json:"id"`
+				ID          string `json:"id"`
+				WorkspaceID string `json:"workspaceId"`
 			} `json:"account"`
 			Events []struct {
-				Type      string `json:"type"`
-				Payload   string `json:"payload"`
-				Timestamp string `json:"timestamp"`
+				Type         string          `json:"type"`
+				Payload      string          `json:"payload"`
+				Data         string          `json:"data"`
+				DatagramID   json.RawMessage `json:"datagramId"`
+				InResponseTo json.RawMessage `json:"inResponseTo"`
+				Timestamp    string          `json:"timestamp"`
 			} `json:"events"`
 		} `json:"payloads"`
 	}
@@ -202,23 +213,35 @@ func parseWebhookEnvelopesWithSender(body []byte) []*WebhookEnvelope {
 	var out []*WebhookEnvelope
 	for _, p := range data.Payloads {
 		var sourceUserID int64
-		if p.SenderUserAccountId != 0 {
+		if p.Account.ID != "" {
+			sourceUserID, _ = strconv.ParseInt(p.Account.ID, 10, 64)
+		} else if p.SenderUserAccountId != 0 {
 			sourceUserID = p.SenderUserAccountId
 		} else if p.SenderId != "" {
 			if id, err := strconv.ParseInt(p.SenderId, 10, 64); err == nil {
 				sourceUserID = id
 			}
-		} else if p.Account.ID != "" {
-			if id, err := strconv.ParseInt(p.Account.ID, 10, 64); err == nil {
-				sourceUserID = id
-			}
+
 		}
 
 		for _, event := range p.Events {
-			if event.Type != "Data" {
+			if event.Type != "Data" && event.Type != "GridDatagram" {
 				continue
 			}
-			env, err := unmarshalEnvelope(event.Payload)
+			payload := event.Payload
+			if event.Type == "GridDatagram" {
+				var datagram struct {
+					SourceUserID string `json:"sourceUserId"`
+				}
+				if json.Unmarshal(event.DatagramID, &datagram) != nil || datagram.SourceUserID != p.Account.ID {
+					continue
+				}
+				if sourceUserID <= 0 || p.Account.ID == "" || len(event.DatagramID) == 0 {
+					continue
+				}
+				payload = event.Data
+			}
+			env, err := unmarshalEnvelope(payload)
 			if err != nil {
 				fmt.Printf("  Could not decode envelope: %v\n", err)
 				continue
@@ -227,9 +250,14 @@ func parseWebhookEnvelopesWithSender(body []byte) []*WebhookEnvelope {
 				fmt.Printf("  Ignoring non-RPC IPv4Datagram (namespace=%q)\n", env.Namespace)
 				continue
 			}
+			if event.Type == "GridDatagram" && env.SourceUserId != 0 && env.SourceUserId != sourceUserID {
+				continue
+			}
+			workspaceID, _ := strconv.Atoi(p.Account.WorkspaceID)
 			packageSentAt, _ := time.Parse(time.RFC3339Nano, event.Timestamp)
 			out = append(out, &WebhookEnvelope{
 				Envelope: env, SourceUserID: sourceUserID,
+				WorkspaceID: workspaceID, Grid: event.Type == "GridDatagram", DatagramID: event.DatagramID, InResponseTo: event.InResponseTo,
 				PackageSentAt: packageSentAt, ReceivedAt: time.Now(),
 			})
 		}
@@ -244,6 +272,7 @@ func parseWebhookEnvelopes(body []byte) []inboundEnvelope {
 	for i, we := range wes {
 		out[i] = inboundEnvelope{
 			envelope: we.Envelope, sourceUserID: we.SourceUserID,
+			workspaceID: we.WorkspaceID, grid: we.Grid, datagramID: we.DatagramID, inResponseTo: we.InResponseTo,
 			packageSentAt: we.PackageSentAt, receivedAt: we.ReceivedAt,
 		}
 	}
