@@ -18,16 +18,17 @@ import (
 )
 
 type deviceFlow struct {
-	node          attachedNode
-	account       string
-	stopped       bool
-	events        []string
-	fail          string
-	wrongReadback bool
-	preset        bool
-	autoConnect   string
-	autoRegister  string
-	autoSettings  string
+	node               attachedNode
+	account            string
+	stopped            bool
+	events             []string
+	fail               string
+	wrongReadback      bool
+	preset             bool
+	autoConnect        string
+	autoRegister       string
+	autoSettings       string
+	maintainConnection string
 }
 
 func deviceFlowFixture(t *testing.T) (*wizard, *deviceFlow, *[]string) {
@@ -49,6 +50,9 @@ func deviceFlowFixture(t *testing.T) (*wizard, *deviceFlow, *[]string) {
 		}
 		if flow.autoSettings != "" {
 			config["apply-workspace-settings-to-device"] = flow.autoSettings
+		}
+		if flow.maintainConnection != "" {
+			config[maintainConnectionSetting] = flow.maintainConnection
 		}
 		return config, nil
 	}
@@ -92,6 +96,8 @@ func deviceFlowFixture(t *testing.T) (*wizard, *deviceFlow, *[]string) {
 						t.Fatal("disabled automatic settings while Beam was running")
 					}
 					flow.autoSettings = value
+				case maintainConnectionSetting:
+					flow.maintainConnection = value
 				default:
 					t.Fatalf("unexpected config setting: %s", setting)
 				}
@@ -102,6 +108,8 @@ func deviceFlowFixture(t *testing.T) (*wizard, *deviceFlow, *[]string) {
 			flow.autoRegister = ""
 		case command == "--non-interactive config remove apply-workspace-settings-to-device":
 			flow.autoSettings = ""
+		case command == "--non-interactive config remove "+maintainConnectionSetting:
+			flow.maintainConnection = ""
 		case strings.Contains(command, "apply-usb-lock"):
 			if !flow.stopped {
 				t.Fatal("USB lock while Beam running")
@@ -299,12 +307,36 @@ func TestProvisionControlsAndEnablesAutomaticDeviceActions(t *testing.T) {
 	connectEnabled := strings.LastIndex(events, "--non-interactive config set device-auto-connect-delay=5000")
 	registrationEnabled := strings.LastIndex(events, "disable-automatic-registration=false")
 	settingsEnabled := strings.LastIndex(events, "apply-workspace-settings-to-device=true")
+	maintainEnabled := strings.LastIndex(events, maintainConnectionSetting+"=true")
 	restarted := strings.LastIndex(events, "--non-interactive up")
-	if stopped < 0 || disabled < stopped || registrationDisabled < disabled || settingsDisabled < registrationDisabled || started < settingsDisabled || connectEnabled < started || registrationEnabled < connectEnabled || settingsEnabled < registrationEnabled || restarted < settingsEnabled {
+	if stopped < 0 || disabled < stopped || registrationDisabled < disabled || settingsDisabled < registrationDisabled || started < settingsDisabled || connectEnabled < started || registrationEnabled < connectEnabled || settingsEnabled < registrationEnabled || maintainEnabled < settingsEnabled || restarted < maintainEnabled {
 		t.Fatalf("automatic device action sequence is wrong: %s", events)
 	}
-	if flow.autoConnect != "5000" || flow.autoRegister != "false" || flow.autoSettings != "true" || strings.Contains(events, "config reset-defaults") {
+	if flow.autoConnect != "5000" || flow.autoRegister != "false" || flow.autoSettings != "true" || flow.maintainConnection != "true" || strings.Contains(events, "config reset-defaults") {
 		t.Fatalf("automatic device actions were not enabled: %s", events)
+	}
+}
+
+func TestProvisionRestoresContinuousReconnectAfterFinalRestartFails(t *testing.T) {
+	for _, original := range []string{"", "false"} {
+		t.Run("original="+original, func(t *testing.T) {
+			w, flow, _ := deviceFlowFixture(t)
+			flow.maintainConnection = original
+			run := w.run
+			w.run = func(ctx context.Context, name string, args ...string) error {
+				if flow.maintainConnection == "true" && strings.Join(args, " ") == "--non-interactive up" {
+					return errors.New("injected final restart failure")
+				}
+				return run(ctx, name, args...)
+			}
+			err := w.provisionNode(context.Background(), &receipt{Account: "42", Workspace: "7", Phase: "operator-configured"})
+			if err == nil || !strings.Contains(err.Error(), "injected final restart failure") {
+				t.Fatalf("expected final restart failure, got %v", err)
+			}
+			if flow.maintainConnection != original {
+				t.Fatalf("continuous reconnect is %q, want %q", flow.maintainConnection, original)
+			}
+		})
 	}
 }
 

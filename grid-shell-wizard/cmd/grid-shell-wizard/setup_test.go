@@ -83,6 +83,7 @@ func fixture(t *testing.T, unconfirmed bool) (*wizard, *[]string) {
 	autoConnectDelay := "5000"
 	autoRegister := "false"
 	autoSettings := "true"
+	maintainConnection := ""
 	w = &wizard{o: options{deviceOptions: deviceOptions{KeepFirmware: true, USBPort: "/dev/ttyACM0"}, Role: "operator", Beam: beam, RPC: rpc, State: state, Workspace: "7", Serial: "NODE1", Port: port, Yes: true}, firmwareRoot: t.TempDir(), api: api, c: &console{input: bufio.NewReader(strings.NewReader("")), out: io.Discard, nonInteractive: true}, emit: func(string) {}, run: func(_ context.Context, _ string, args ...string) error {
 		command := strings.Join(args, " ")
 		if len(args) > 3 && args[0] == "--non-interactive" && args[1] == "config" && args[2] == "set" {
@@ -98,6 +99,8 @@ func fixture(t *testing.T, unconfirmed bool) (*wizard, *[]string) {
 					autoRegister = value
 				case "apply-workspace-settings-to-device":
 					autoSettings = value
+				case maintainConnectionSetting:
+					maintainConnection = value
 				default:
 					t.Fatalf("unexpected setting: %s", setting)
 				}
@@ -176,6 +179,9 @@ func fixture(t *testing.T, unconfirmed bool) (*wizard, *[]string) {
 		}
 		if autoSettings != "" {
 			values["apply-workspace-settings-to-device"] = autoSettings
+		}
+		if maintainConnection != "" {
+			values[maintainConnectionSetting] = maintainConnection
 		}
 		return values, nil
 	}

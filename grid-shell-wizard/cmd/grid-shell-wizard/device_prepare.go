@@ -110,10 +110,13 @@ func (w *wizard) restoreBeamAutoConnect(ctx context.Context) error {
 	})
 }
 
+const maintainConnectionSetting = "maintain-device-connection"
+
 var automaticDeviceSettings = []string{
 	"device-auto-connect-delay",
 	"disable-automatic-registration",
 	"apply-workspace-settings-to-device",
+	maintainConnectionSetting,
 }
 
 func (w *wizard) beamAutomaticConfig(ctx context.Context) (map[string]string, error) {
@@ -163,6 +166,7 @@ func (w *wizard) disableBeamAutomaticActions(ctx context.Context) error {
 			}
 			w.autoSettingsOriginal = &value
 		}
+		w.autoMaintainOriginal = values[maintainConnectionSetting]
 		w.autoConnectManaged = true
 		w.autoRegisterManaged = true
 		w.autoSettingsManaged = true
@@ -184,18 +188,40 @@ func (w *wizard) disableBeamAutomaticActions(ctx context.Context) error {
 }
 
 func (w *wizard) enableBeamAutomaticActions(ctx context.Context, account string) error {
-	return w.task("Enabling automatic Node actions…", "Auto-connect, auto-registration, and workspace settings enabled", func() error {
+	return w.task("Enabling automatic Node actions…", "Continuous reconnect, auto-registration, and workspace settings enabled", func() (err error) {
+		defer func() {
+			if err == nil || w.autoMaintainOriginal == "true" {
+				return
+			}
+			restoreCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			args := []string{"remove", maintainConnectionSetting}
+			if w.autoMaintainOriginal != "" {
+				args = []string{"set", maintainConnectionSetting + "=" + w.autoMaintainOriginal}
+			}
+			if restoreErr := w.run(restoreCtx, w.o.Beam, append([]string{"--non-interactive", "config"}, args...)...); restoreErr != nil {
+				err = errors.Join(err, fmt.Errorf("restore Beam continuous reconnect: %w", restoreErr))
+				return
+			}
+			current, restoreErr := w.beamAutomaticConfig(restoreCtx)
+			if restoreErr != nil {
+				err = errors.Join(err, fmt.Errorf("verify restored Beam continuous reconnect: %w", restoreErr))
+			} else if current[maintainConnectionSetting] != w.autoMaintainOriginal {
+				err = errors.Join(err, errors.New("Beam continuous reconnect did not return to its saved value"))
+			}
+		}()
 		if err := w.run(ctx, w.o.Beam, "--non-interactive", "config", "set",
 			"device-auto-connect-delay=5000",
 			"disable-automatic-registration=false",
-			"apply-workspace-settings-to-device=true"); err != nil {
+			"apply-workspace-settings-to-device=true",
+			maintainConnectionSetting+"=true"); err != nil {
 			return err
 		}
 		current, err := w.beamAutomaticConfig(ctx)
 		if err != nil {
 			return err
 		}
-		if current[automaticDeviceSettings[0]] != "5000" || current[automaticDeviceSettings[1]] != "false" || current[automaticDeviceSettings[2]] != "true" {
+		if current[automaticDeviceSettings[0]] != "5000" || current[automaticDeviceSettings[1]] != "false" || current[automaticDeviceSettings[2]] != "true" || current[maintainConnectionSetting] != "true" {
 			return errors.New("Beam did not enable automatic Node settings")
 		}
 		if err := w.stopDeviceBeam(ctx); err != nil {

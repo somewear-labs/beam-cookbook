@@ -38,6 +38,7 @@ type wizard struct {
 	beamPaused            bool
 	autoConnectManaged    bool
 	autoConnectOriginal   *string
+	autoMaintainOriginal  string
 	autoRegisterManaged   bool
 	autoRegisterOriginal  *string
 	autoSettingsManaged   bool
@@ -388,6 +389,7 @@ func (w *wizard) enroll(ctx context.Context) error {
 		})
 	})
 }
+
 var errWorkspaceSelectionCancelled = errors.New("workspace selection cancelled")
 
 func (w *wizard) selectWorkspace(ctx context.Context) error {

@@ -144,11 +144,13 @@ func TestNodeCanBeProvisionedAfterShellOnlySetup(t *testing.T) {
 	autoConnectDelay := "5000"
 	autoRegister := "false"
 	autoSettings := "true"
+	maintainConnection := ""
 	w.readBeamConfig = func(context.Context) (map[string]string, error) {
 		return map[string]string{
 			"device-auto-connect-delay":          autoConnectDelay,
 			"disable-automatic-registration":     autoRegister,
 			"apply-workspace-settings-to-device": autoSettings,
+			maintainConnectionSetting:            maintainConnection,
 		}, nil
 	}
 	originalRun := w.run
@@ -167,6 +169,8 @@ func TestNodeCanBeProvisionedAfterShellOnlySetup(t *testing.T) {
 					autoRegister = value
 				case "apply-workspace-settings-to-device":
 					autoSettings = value
+				case maintainConnectionSetting:
+					maintainConnection = value
 				default:
 					t.Fatalf("unexpected setting: %s", setting)
 				}

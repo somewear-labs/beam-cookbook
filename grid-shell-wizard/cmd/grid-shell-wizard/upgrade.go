@@ -532,15 +532,17 @@ func upgradeClient() *http.Client {
 		if len(via) >= 5 {
 			return errors.New("too many upgrade redirects")
 		}
-		if _, err := upgradeURL(req.URL.String()); err != nil {
-			return err
-		}
 		if req.URL.Scheme != "https" {
 			return errors.New("upgrade redirects require HTTPS")
 		}
+		if req.URL.Hostname() == "" || req.URL.User != nil || req.URL.Fragment != "" {
+			return errors.New("invalid upgrade redirect URL")
+		}
+		req.Header.Del("Referer")
 		return nil
 	}}
 }
+
 type downloadedUpgrade struct {
 	bundle, archive, checksum string
 	cleanup                   func()
@@ -563,6 +565,10 @@ func downloadUpgradeBundle(ctx context.Context, server, role string) (downloaded
 		}
 		res, err := client.Do(req)
 		if err != nil {
+			var requestErr *url.Error
+			if errors.As(err, &requestErr) {
+				return fmt.Errorf("upgrade download request: %w", requestErr.Err)
+			}
 			return err
 		}
 		defer res.Body.Close()

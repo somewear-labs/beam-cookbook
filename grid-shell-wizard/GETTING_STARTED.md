@@ -227,8 +227,8 @@ final settings apply. It retries incomplete reports once. A remaining mismatch
 stops provisioning.
 The wizard stops Beam before saving and disabling auto-connect,
 auto-registration, and automatic workspace settings. It restores their saved
-values when the run ends, including after an error. Restored values take effect
-on Beam's next start; the running daemon retains the explicit USB connection.
+values after an error. On success, the wizard enables auto-connect, continuous
+reconnect, auto-registration, and automatic workspace settings, then restarts Beam.
 An unreadable Beam outbound queue is reported before the radio test. Back up and
 inspect that queue before removing any pending records; the wizard does not clear it.
 Provisioning registers the Node and applies workspace mesh keys. It does not

@@ -427,6 +427,35 @@ func TestUpgradeDownloadURLAndConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestUpgradeFollowsSignedHTTPSRedirect(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/latest/release.txt" {
+			http.Redirect(w, r, "/release.txt?X-Goog-Signature=test-signature", http.StatusFound)
+			return
+		}
+		if r.URL.Query().Get("X-Goog-Signature") != "test-signature" {
+			t.Error("signed query was lost")
+		}
+		if r.Referer() != "" {
+			t.Error("redirect forwarded a Referer")
+		}
+		fmt.Fprintln(w, "20261130")
+	}))
+	defer server.Close()
+	client := upgradeClient()
+	client.Transport = server.Client().Transport
+	defer client.CloseIdleConnections()
+	res, err := client.Get(server.URL + "/latest/release.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	contents, err := io.ReadAll(res.Body)
+	if err != nil || res.StatusCode != http.StatusOK || string(contents) != "20261130\n" {
+		t.Fatalf("unexpected response: HTTP %d %q (%v)", res.StatusCode, contents, err)
+	}
+}
 func TestUpgradeRequiresCompletedNativeReceipt(t *testing.T) {
 	f := newUpgradeFixture(t)
 	f.saved.Phase = "preparing"
