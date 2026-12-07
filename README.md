@@ -18,3 +18,7 @@ A lightweight remote shell that lets you execute commands on a remote machine ov
 | macOS | Intel (x86\_64) | [`rpc/bin/rpc_darwin_amd64`](./rpc/bin/rpc_darwin_amd64) |
 
 See [`rpc/`](./rpc) for full documentation and build-from-source instructions.
+
+### [`fw/n30_tracking/`](./fw/n30_tracking) — N30 LoRa tracking firmware
+
+Send GPS fixes from an ESP32-S3 LoRa handheld as native Bond tracking packets.
