@@ -4,9 +4,11 @@ The N30 firmware reads GPS fixes and sends one-point `TrackingDelta` payloads us
 
 ## Hardware
 
-- Meshnology N30 with a Heltec WiFi LoRa 32 V3 pinout, an ESP32-S3, an SX1262, and a 128 × 64 OLED. The build profile matches the tested board’s 16 MB flash.
+- Meshnology N30 with a Heltec WiFi LoRa 32 V3 pinout, an ESP32-S3, an SX1262, and a 128 × 64 OLED. The build profile matches the tested board’s 16 MB flash. [Amazon listing](https://www.amazon.com/dp/B0FRS36YQK?ref=ppx_yo2ov_dt_b_fed_asin_title&th=1)
 - An attached antenna and a receiving Bond Node whose low-speed channel matches the N30 configuration.
 - An external 3.3 V UART GPS feeding NMEA at 9600 baud into GPIO47, with a shared ground, or a host streaming NMEA over USB. The N30 has no onboard GPS.
+
+![Meshnology N30 handheld with its OLED and antenna beside a Bond Node on the bench](images/n30-bench.jpg)
 
 ## Build and flash
 
