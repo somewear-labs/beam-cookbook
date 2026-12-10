@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, KeyboardEvent, useEffect } from 'react';
 import maplibregl from 'maplibre-gl';
 import { beamApi, IdentityDTO } from '../services/beamApi';
 import { useShell, NodeSysInfo } from '../hooks/useShell';
+import type { TvpnEdgeNode } from '../../../shared/edge-api';
 
 interface EdgeNode {
   id: string;
@@ -17,6 +18,7 @@ interface EdgeNodesPanelProps {
 
 const MOCK_LNG = -121.51119814096896;
 const MOCK_LAT = 45.70607863026713;
+const DISCOVERY_INTERVAL_MS = 15000;
 
 function createMarkerElement(label: string): HTMLElement {
   const el = document.createElement('div');
@@ -33,6 +35,7 @@ function createMarkerElement(label: string): HTMLElement {
 
 export default function EdgeNodesPanel({ workspaceId, map, onNodeFocus }: EdgeNodesPanelProps) {
   const [nodes, setNodes] = useState<EdgeNode[]>([]);
+  const [tvpnNodes, setTvpnNodes] = useState<TvpnEdgeNode[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [identities, setIdentities] = useState<IdentityDTO[] | null>(null);
   const [loadingIds, setLoadingIds] = useState(false);
@@ -43,6 +46,28 @@ export default function EdgeNodesPanel({ workspaceId, map, onNodeFocus }: EdgeNo
   const inputRef = useRef<HTMLInputElement>(null);
 
   const markersRef = useRef<Map<string, maplibregl.Marker>>(new Map());
+
+  useEffect(() => {
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+
+    const refresh = async () => {
+      try {
+        const discovered = await window.edgeApi.discoverTvpn();
+        if (!disposed) setTvpnNodes(discovered);
+      } catch {
+        if (!disposed) setTvpnNodes([]);
+      } finally {
+        if (!disposed) timer = setTimeout(refresh, DISCOVERY_INTERVAL_MS);
+      }
+    };
+    void refresh();
+
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
+  }, []);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ block: 'nearest' });
@@ -226,11 +251,31 @@ export default function EdgeNodesPanel({ workspaceId, map, onNodeFocus }: EdgeNo
         </div>
       )}
 
-      {!pickerOpen && nodes.length === 0 && (
+      {!pickerOpen && nodes.length === 0 && tvpnNodes.length === 0 && (
         <div className="edge-nodes-empty">No nodes — press + to connect</div>
       )}
 
       <div className="edge-node-list">
+        {tvpnNodes.map(node => (
+          <div key={node.address} className="edge-node-card">
+            <div className="edge-node-card-head">
+              <span className="edge-node-dot">▸</span>
+              <span className="edge-node-name" title={node.name}>{node.name}</span>
+            </div>
+            <div className="edge-node-meta">
+              <div className="edge-node-row">
+                <span className="edge-node-key">VPN IP</span>
+                <span className="edge-node-val">{node.address}</span>
+              </div>
+              {node.services.map(service => (
+                <div key={service.id} className="edge-node-row">
+                  <span className="edge-node-val" title={service.name}>{service.name}</span>
+                  {service.status && <span className="edge-node-service-status">{service.status}</span>}
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
         {nodes.map(node => (
           <div key={node.id} className="edge-node-card">
             <div className="edge-node-card-head" onClick={() => onNodeFocus(MOCK_LNG, MOCK_LAT)} style={{ cursor: 'pointer' }}>

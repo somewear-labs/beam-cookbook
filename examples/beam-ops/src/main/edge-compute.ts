@@ -3,11 +3,7 @@ import { spawn, execSync, ChildProcess } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
-
-export interface EdgeConfig {
-  port: number;
-  workspaceId: number;
-}
+import type { EdgeConfig } from '../shared/edge-api';
 
 const DEFAULT_CONFIG: EdgeConfig = { port: 8080, workspaceId: 0 };
 

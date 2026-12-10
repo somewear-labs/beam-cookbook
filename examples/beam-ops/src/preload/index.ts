@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { EdgeApi } from '../shared/edge-api';
 
 // ─── Type definitions shared between preload and renderer ─────────────────────
 
@@ -362,14 +363,10 @@ const configApi = {
 
 // ─── Edge Compute API exposed to renderer ────────────────────────────────────
 
-interface EdgeConfig {
-  port: number;
-  workspaceId: number;
-}
+const edgeApi: EdgeApi = {
+  discoverTvpn: () => ipcRenderer.invoke('edge:discover-tvpn'),
 
-const edgeApi = {
-  loadConfig: (): Promise<EdgeConfig> =>
-    ipcRenderer.invoke('edge:load-config'),
+  loadConfig: () => ipcRenderer.invoke('edge:load-config'),
 
   status: (): Promise<{ running: boolean }> =>
     ipcRenderer.invoke('edge:status'),
@@ -435,6 +432,5 @@ declare global {
     tileApi: typeof tileApi;
     layersApi: typeof layersApi;
     configApi: typeof configApi;
-    edgeApi: typeof edgeApi;
   }
 }

@@ -2343,6 +2343,12 @@
   white-space: nowrap;
 }
 
+.edge-node-service-status {
+  flex-shrink: 0;
+  font-size: 9px;
+  color: var(--text-muted);
+}
+
 .edge-terminal-btn {
   background: transparent;
   border: 1px solid var(--border);

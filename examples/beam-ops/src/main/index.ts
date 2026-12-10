@@ -8,6 +8,7 @@ import { setupRpcHandlers, stopRpc } from './rpc';
 import { listLayers, upsertLayer, removeLayer, closeLayerStore, PersistedLayer } from './layer-store';
 import { setupBeamHandlers, stopBeamHandlers, cleanupWindowTails } from './beam-ipc';
 import { setupEdgeComputeHandlers, stopEdgeCompute } from './edge-compute';
+import { discoverTvpnEdgeNodes } from './tvpn-discovery';
 
 // ─── MBTiles path ─────────────────────────────────────────────────────────────
 const MBTILES_PATH = join(app.getAppPath(), 'tiles', 'hood-river.mbtiles');
@@ -55,6 +56,7 @@ function readMapboxToken(): string | null {
 }
 
 ipcMain.handle('config:mapbox-token', () => readMapboxToken());
+ipcMain.handle('edge:discover-tvpn', () => discoverTvpnEdgeNodes());
 
 // ─── Tile Layer IPC ───────────────────────────────────────────────────────────
 
