@@ -1,3 +1,5 @@
+/// <reference lib="dom" />
+
 import { contextBridge, ipcRenderer } from 'electron';
 import type { EdgeApi } from '../shared/edge-api';
 
@@ -365,6 +367,37 @@ const configApi = {
 
 const edgeApi: EdgeApi = {
   discoverTvpn: () => ipcRenderer.invoke('edge:discover-tvpn'),
+  thumbnail: (address, serviceId) => ipcRenderer.invoke('edge:thumbnail', address, serviceId),
+  cameraState: (address, serviceId) => ipcRenderer.invoke('edge:camera-state', address, serviceId),
+  setCameraEnabled: (address, serviceId, enabled) => ipcRenderer.invoke('edge:set-camera-enabled', address, serviceId, enabled),
+  watchVideo: (address, serviceId, onFrame, onEnd) => {
+    const { port1, port2 } = new window.MessageChannel();
+    let closed = false;
+    const close = () => {
+      closed = true;
+      port1.close();
+    };
+    port1.onmessage = async ({ data }) => {
+      if (closed) return;
+      if (data.ended) {
+        close();
+        onEnd();
+        return;
+      }
+      try {
+        await onFrame(data.frame);
+        if (!closed) port1.postMessage('ready');
+      } catch {
+        if (!closed) {
+          close();
+          onEnd();
+        }
+      }
+    };
+    ipcRenderer.postMessage('edge:watch-video', [address, serviceId], [port2]);
+    return close;
+  },
+  tile: (address, serviceId, z, x, y) => ipcRenderer.invoke('edge:tile', address, serviceId, z, x, y),
 
   loadConfig: () => ipcRenderer.invoke('edge:load-config'),
 

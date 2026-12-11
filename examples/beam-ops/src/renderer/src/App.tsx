@@ -15,6 +15,7 @@ import DatagramLookup from './components/DatagramLookup';
 import { beamController, ConnectionState } from './controllers/BeamController';
 import { mapController } from './controllers/MapController';
 import { AuthStateResponse, WorkspaceInfo, beamApi } from './services/beamApi';
+import { ActiveEdgeLayer, edgeLayerKey } from './services/edgeTiles';
 import './styles/index.css';
 import './styles/tactical.css';
 
@@ -132,6 +133,15 @@ export default function App() {
 
   const [savedLayers, setSavedLayers] = useState<LayerEntry[]>([]);
   const [edgeComputeOpen, setEdgeComputeOpen] = useState(false);
+  const [edgeLayers, setEdgeLayers] = useState<ActiveEdgeLayer[]>([]);
+
+  const toggleEdgeLayer = (layer: ActiveEdgeLayer) => {
+    const key = edgeLayerKey(layer.address, layer.serviceId);
+    setEdgeLayers(current => {
+      const remaining = current.filter(item => edgeLayerKey(item.address, item.serviceId) !== key);
+      return remaining.length < current.length ? remaining : [...current, layer];
+    });
+  };
 
   useEffect(() => {
     window.layersApi.list().then(rows => setSavedLayers(rows.map(toLayerEntry)));
@@ -325,6 +335,7 @@ export default function App() {
             basemapId={basemapId}
             mapboxToken={mapboxToken}
             onMapReady={setMap}
+            edgeLayers={edgeLayers}
           />
         )}
       </div>
@@ -397,6 +408,8 @@ export default function App() {
               workspaceId={activeWorkspace?.workspaceId ?? null}
               map={map}
               onNodeFocus={(lng, lat) => setFlyTarget({ center: [lng, lat], zoom: 14 })}
+              edgeLayers={edgeLayers}
+              onToggleEdgeLayer={toggleEdgeLayer}
             />
           </div>
 

@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { BASEMAP_OPTIONS } from './BasemapSelector';
+import { ActiveEdgeLayer, registerEdgeTileProtocol, syncEdgeLayers } from '../services/edgeTiles';
 
 // Hood River, OR
 const CENTER: [number, number] = [-121.5241, 45.7054];
@@ -15,6 +16,7 @@ interface MapViewProps {
   flyTarget?: { center: [number, number]; zoom: number } | null;
   basemapId?: string;
   mapboxToken?: string | null;
+  edgeLayers: ActiveEdgeLayer[];
 }
 
 function buildLocalStyle(tileUrl?: string): maplibregl.StyleSpecification {
@@ -85,7 +87,8 @@ export default function MapView({
   tileVersion,
   flyTarget,
   basemapId = 'local',
-  mapboxToken = null
+  mapboxToken = null,
+  edgeLayers
 }: MapViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
@@ -120,13 +123,13 @@ export default function MapView({
     if (!map || !mapLoadedRef.current) return;
 
     if (basemapId === 'local') {
-      map.setStyle(buildLocalStyle());
+      map.setStyle(buildLocalStyle(), { diff: false });
       return;
     }
 
     const opt = BASEMAP_OPTIONS.find((o) => o.id === basemapId);
     if (opt?.mapboxStyle && mapboxToken) {
-      map.setStyle(buildMapboxRasterStyle(opt.mapboxStyle, mapboxToken));
+      map.setStyle(buildMapboxRasterStyle(opt.mapboxStyle, mapboxToken), { diff: false });
     }
   }, [basemapId, mapboxToken]);
 
@@ -142,6 +145,7 @@ export default function MapView({
       return buildLocalStyle();
     })();
 
+    const unregisterEdgeTiles = registerEdgeTileProtocol();
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: initialStyle,
@@ -185,11 +189,21 @@ export default function MapView({
 
     return () => {
       map.remove();
+      unregisterEdgeTiles();
       mapRef.current = null;
       mapLoadedRef.current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const sync = () => syncEdgeLayers(map, edgeLayers);
+    map.on('style.load', sync);
+    sync();
+    return () => { map.off('style.load', sync); };
+  }, [edgeLayers]);
 
   return (
     <div

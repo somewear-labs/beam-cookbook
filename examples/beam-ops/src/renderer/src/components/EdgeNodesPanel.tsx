@@ -3,6 +3,8 @@ import maplibregl from 'maplibre-gl';
 import { beamApi, IdentityDTO } from '../services/beamApi';
 import { useShell, NodeSysInfo } from '../hooks/useShell';
 import type { TvpnEdgeNode } from '../../../shared/edge-api';
+import TvpnNodeCard from './TvpnNodeCard';
+import { ActiveEdgeLayer, edgeLayerKey } from '../services/edgeTiles';
 
 interface EdgeNode {
   id: string;
@@ -14,6 +16,8 @@ interface EdgeNodesPanelProps {
   workspaceId: string | null;
   map: maplibregl.Map | null;
   onNodeFocus: (lng: number, lat: number) => void;
+  edgeLayers: ActiveEdgeLayer[];
+  onToggleEdgeLayer: (layer: ActiveEdgeLayer) => void;
 }
 
 const MOCK_LNG = -121.51119814096896;
@@ -33,7 +37,7 @@ function createMarkerElement(label: string): HTMLElement {
   return el;
 }
 
-export default function EdgeNodesPanel({ workspaceId, map, onNodeFocus }: EdgeNodesPanelProps) {
+export default function EdgeNodesPanel({ workspaceId, map, onNodeFocus, edgeLayers, onToggleEdgeLayer }: EdgeNodesPanelProps) {
   const [nodes, setNodes] = useState<EdgeNode[]>([]);
   const [tvpnNodes, setTvpnNodes] = useState<TvpnEdgeNode[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -161,6 +165,7 @@ export default function EdgeNodesPanel({ workspaceId, map, onNodeFocus }: EdgeNo
   }
 
   const activeNode = activeNodeId ? nodes.find(n => n.id === activeNodeId) ?? null : null;
+  const activeLayerKeys = new Set(edgeLayers.map(layer => edgeLayerKey(layer.address, layer.serviceId)));
 
   // ── Terminal view ────────────────────────────────────────────────────────────
   if (activeNodeId) {
@@ -257,24 +262,7 @@ export default function EdgeNodesPanel({ workspaceId, map, onNodeFocus }: EdgeNo
 
       <div className="edge-node-list">
         {tvpnNodes.map(node => (
-          <div key={node.address} className="edge-node-card">
-            <div className="edge-node-card-head">
-              <span className="edge-node-dot">▸</span>
-              <span className="edge-node-name" title={node.name}>{node.name}</span>
-            </div>
-            <div className="edge-node-meta">
-              <div className="edge-node-row">
-                <span className="edge-node-key">VPN IP</span>
-                <span className="edge-node-val">{node.address}</span>
-              </div>
-              {node.services.map(service => (
-                <div key={service.id} className="edge-node-row">
-                  <span className="edge-node-val" title={service.name}>{service.name}</span>
-                  {service.status && <span className="edge-node-service-status">{service.status}</span>}
-                </div>
-              ))}
-            </div>
-          </div>
+          <TvpnNodeCard key={node.address} node={node} activeLayerKeys={activeLayerKeys} onToggleEdgeLayer={onToggleEdgeLayer} />
         ))}
         {nodes.map(node => (
           <div key={node.id} className="edge-node-card">

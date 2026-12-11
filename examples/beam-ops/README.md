@@ -11,6 +11,7 @@ Built with Electron + React + TypeScript + MapLibre GL JS.
 - Node.js 20+
 - npm 9+
 - Beam daemon running on `localhost:9091`
+- FFmpeg on the system path for RTSP thumbnails and live video in the Edge Nodes pane
 
 ---
 

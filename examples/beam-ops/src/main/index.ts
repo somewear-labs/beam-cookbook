@@ -8,7 +8,9 @@ import { setupRpcHandlers, stopRpc } from './rpc';
 import { listLayers, upsertLayer, removeLayer, closeLayerStore, PersistedLayer } from './layer-store';
 import { setupBeamHandlers, stopBeamHandlers, cleanupWindowTails } from './beam-ipc';
 import { setupEdgeComputeHandlers, stopEdgeCompute } from './edge-compute';
-import { discoverTvpnEdgeNodes } from './tvpn-discovery';
+import { cameraStreamState, discoverTvpnEdgeNodes } from './tvpn-discovery';
+import { edgeThumbnail, edgeTile } from './edge-media';
+import { setupEdgeVideoHandlers, stopEdgeVideo } from './edge-video-ipc';
 
 // ─── MBTiles path ─────────────────────────────────────────────────────────────
 const MBTILES_PATH = join(app.getAppPath(), 'tiles', 'hood-river.mbtiles');
@@ -57,6 +59,15 @@ function readMapboxToken(): string | null {
 
 ipcMain.handle('config:mapbox-token', () => readMapboxToken());
 ipcMain.handle('edge:discover-tvpn', () => discoverTvpnEdgeNodes());
+ipcMain.handle('edge:thumbnail', (_event, address: string, serviceId: string) => edgeThumbnail(address, serviceId));
+ipcMain.handle('edge:camera-state', (_event, address: string, serviceId: string) => cameraStreamState(address, serviceId));
+ipcMain.handle('edge:set-camera-enabled', (_event, address: string, serviceId: string, enabled: unknown) => {
+  if (typeof enabled !== 'boolean') throw new Error('Invalid camera state');
+  return cameraStreamState(address, serviceId, enabled);
+});
+ipcMain.handle('edge:tile', (_event, address: string, serviceId: string, z: number, x: number, y: number) =>
+  edgeTile(address, serviceId, z, x, y)
+);
 
 // ─── Tile Layer IPC ───────────────────────────────────────────────────────────
 
@@ -128,6 +139,7 @@ app.whenReady().then(async () => {
   setupRpcHandlers();
   setupBeamHandlers();
   setupEdgeComputeHandlers();
+  setupEdgeVideoHandlers();
 
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window);
@@ -157,6 +169,7 @@ app.on('will-quit', () => {
   stopRpc();
   stopBeamHandlers();
   stopEdgeCompute();
+  stopEdgeVideo();
   stopTileServer();
   closeLayerStore();
 });
