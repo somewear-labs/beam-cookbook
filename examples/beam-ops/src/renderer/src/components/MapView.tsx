@@ -7,7 +7,7 @@ import { ActiveEdgeLayer, registerEdgeTileProtocol, syncEdgeLayers } from '../se
 // Hood River, OR
 const CENTER: [number, number] = [-121.5241, 45.7054];
 const INITIAL_ZOOM = 12;
-const TILE_SERVER_URL = 'http://localhost:3002';
+const TILE_SERVER_URL = window.location.origin;
 
 interface MapViewProps {
   onMapReady?: (map: maplibregl.Map) => void;

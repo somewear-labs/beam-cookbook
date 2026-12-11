@@ -1,174 +1,35 @@
-# BEAM OPS
+# Beam Ops
 
-Tactical operations desktop application for the Beam sensor network.
+Beam Ops is a local web application for the Beam sensor network. A Node.js server hosts the React and MapLibre interface, reads offline map tiles, and connects to the local Beam daemon and optional Edge Compute tools.
 
-Built with Electron + React + TypeScript + MapLibre GL JS.
+## Run locally
 
----
-
-## Prerequisites
-
-- Node.js 20+
-- npm 9+
-- Beam daemon running on `localhost:9091`
-- FFmpeg on the system path for RTSP thumbnails and live video in the Edge Nodes pane
-
----
-
-## Quick Start
-
-### 1. Install dependencies
+Use Node.js 22.16 or newer. Run these commands from the Beam Ops directory.
 
 ```bash
-cd beam-ops
-npm install
-```
-
-The `postinstall` script automatically rebuilds `better-sqlite3` for the installed Electron version.
-
-### 2. Download map tiles (optional but recommended)
-
-```bash
-npm run tiles:create
-```
-
-This downloads CARTO Dark Matter tiles for the Hood River, OR area (zoom levels 8–15) into `tiles/hood-river.mbtiles`. Takes a few minutes (~100ms delay between requests). Without tiles the map will show a dark background only.
-
-### 3. Start in development mode
-
-```bash
-npm run dev
-```
-
-### 4. Build for production
-
-```bash
+npm ci
 npm run build
-npm run preview
+npm start
 ```
 
-### Check deployed Beam and RPC versions
+Open [Beam Ops](http://127.0.0.1:4173). The app binds to loopback because it can control the local Beam daemon and run the Beam RPC client. Run `npm run dev` for Vite hot reload of the React interface. Restart the development process after editing server code.
 
-From this directory, run `make versions` to print both versions from every
-active host in `../../../beam/script/dev-hosts.conf` (Linux, macOS, and local).
-The same config supplies the host lists used by the deployment targets.
-
----
-
-## Architecture
-
-### Process Model
-
-```
-Electron Main Process
-├── tile-server.ts    — Express on :3002, reads MBTiles with better-sqlite3
-├── IPC handlers      — Proxy Beam API calls to localhost:9091
-└── BrowserWindow     — Hosts renderer
-
-Preload Script
-└── contextBridge     — Exposes window.beamApi and window.tileApi
-
-Renderer Process (React)
-├── BeamController    — Manages daemon connection and workspace lifecycle
-├── MapView           — MapLibre GL map, uses tile server at :3002
-├── BeamStatus        — Floating tactical status overlay (bottom-left)
-├── PayloadFeed       — Live SSE payload tail (right side)
-└── WorkspaceSelector — Workspace selection modal
-```
-
-### Why IPC for Beam API calls?
-
-The Beam daemon at `localhost:9091` has CORS restricted to `localhost:3001`. All API calls are proxied through the Electron main process via IPC, bypassing CORS entirely.
-
-### Why a local tile server?
-
-MapLibre GL JS runs in the renderer process (Chromium) and cannot directly read SQLite files. The tile server (`better-sqlite3` + Express) runs in the main process and serves tiles over HTTP at `localhost:3002`.
-
----
-
-## App Flow
-
-1. App starts → `BeamController.initialize()`
-2. Daemon offline → error card with retry button
-3. Not signed in → "not authenticated" error card
-4. No active workspace → `WorkspaceSelector` modal (full-screen overlay)
-5. User selects workspace → `BeamController.activateWorkspace(id)`:
-   - `POST /api/device/connect` (connect USB node, non-fatal if fails)
-   - `POST /api/workspace/activate`
-6. Main operational view: map + tactical overlays
-
----
-
-## Tile Server
-
-- Port: `3002`
-- Endpoint: `GET /tiles/:z/:x/:y` → PNG or 204
-- Health: `GET /health`
-- MBTiles TMS→XYZ conversion: `tms_y = (1 << z) - 1 - y`
-
----
-
-## IPC Channels
-
-| Channel | Direction | Description |
-|---|---|---|
-| `beam:health` | invoke | Boolean — daemon reachable |
-| `beam:auth-state` | invoke | Auth state from daemon |
-| `beam:system` | invoke | System info |
-| `beam:workspaces` | invoke | List workspaces |
-| `beam:activate-workspace` | invoke | Activate workspace by ID |
-| `beam:device-connect` | invoke | Connect USB node |
-| `beam:horizon-devices` | invoke | List mesh devices |
-| `beam:identities` | invoke | List identities |
-| `beam:payloads` | invoke | Recent payloads |
-| `beam:tail-payloads` | send | Start SSE tail |
-| `beam:stop-tail` | send | Stop SSE tail |
-| `beam:payload-event` | receive | Incoming payload from tail |
-
----
+Beam features use the daemon at `http://localhost:9091` by default. The shell and Edge Compute server use `~/bin/rpc`. Edge camera thumbnails and video require FFmpeg.
 
 ## Configuration
 
-Copy `.env.example` to `.env` and adjust as needed. The defaults assume standard Beam daemon ports.
+Copy `.env.example` to `.env` for local overrides. Set `PORT` to change the web port or `BEAM_API_BASE` to use a different Beam daemon endpoint. Set `MAPBOX_ACCESS_TOKEN` to a public `pk.` token to enable Mapbox basemaps.
 
----
+Layer metadata and Edge Compute settings use the existing Beam Ops app data directory. Set `BEAM_OPS_DATA_DIR` to use a different directory. The server reads sensor and RPC protobuf schemas from the cookbook checkout. Set `BEAM_COOKBOOK_ROOT` when running with schemas in a different location.
 
-## Directory Structure
+## Offline maps
 
-```
-beam-ops/
-├── package.json
-├── tsconfig.json
-├── tsconfig.node.json
-├── electron.vite.config.ts
-├── .env.example
-├── README.md
-├── scripts/
-│   └── create-tiles.mjs      # Tile downloader
-├── tiles/
-│   ├── .gitkeep
-│   └── hood-river.mbtiles    # Generated by tiles:create
-└── src/
-    ├── main/
-    │   ├── index.ts           # Electron main + IPC handlers
-    │   └── tile-server.ts     # Express tile server
-    ├── preload/
-    │   └── index.ts           # contextBridge
-    └── renderer/
-        ├── index.html
-        └── src/
-            ├── main.tsx
-            ├── App.tsx
-            ├── components/
-            │   ├── MapView.tsx
-            │   ├── WorkspaceSelector.tsx
-            │   ├── BeamStatus.tsx
-            │   └── PayloadFeed.tsx
-            ├── controllers/
-            │   └── BeamController.ts
-            ├── services/
-            │   └── beamApi.ts
-            └── styles/
-                ├── index.css
-                └── tactical.css
-```
+Run `npm run tiles:create` to download the default Hood River tiles, or set `MBTILES_PATH` to an existing file on the server. Use the layer picker in the browser to import additional MBTiles files up to 256 MiB. Imported files are copied into the app data directory so saved layers can be reopened after a restart.
+
+The app serves tiles at `/tiles/:z/:x/:y`, translating MapLibre XYZ coordinates to MBTiles TMS rows. `GET /health` reports whether the web server has an MBTiles database open.
+
+## Build output
+
+`npm run build` produces the browser bundle in `dist/client` and the Node.js entry point in `dist/server`. The browser uses the same origin for assets, tiles, file uploads, and its WebSocket connection for Beam API requests and live updates.
+
+`make versions` checks Beam and RPC versions on configured development hosts. The Makefile also retains the independent Beam daemon and RPC deployment targets.

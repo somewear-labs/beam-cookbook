@@ -10,7 +10,7 @@ const DEFAULT_WIDTH = 420;
 const MIN_WIDTH = 240;
 const MAX_WIDTH = 700;
 
-function formatTimestamp(ts?: number): string {
+function formatTimestamp(ts?: string | number): string {
   if (!ts) return '--:--:--';
   const d = new Date(typeof ts === 'number' && ts < 1e12 ? ts * 1000 : ts);
   return d.toLocaleTimeString('en-US', { hour12: false, timeZone: 'UTC' }) + 'Z';
@@ -183,8 +183,8 @@ export default function PayloadFeed({ workspaceId }: { workspaceId: string | nul
       .payloads()
       .then((recent) => {
         const sorted = [...recent].sort((a, b) => {
-          const ta = a.timestamp ? new Date(a.timestamp as string).getTime() : 0;
-          const tb = b.timestamp ? new Date(b.timestamp as string).getTime() : 0;
+          const ta = a.timestamp ? new Date(a.timestamp).getTime() : 0;
+          const tb = b.timestamp ? new Date(b.timestamp).getTime() : 0;
           return tb - ta;
         });
         setPayloads(sorted.slice(0, MAX_PAYLOADS));

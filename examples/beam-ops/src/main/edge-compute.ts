@@ -1,14 +1,15 @@
-import { ipcMain, app } from 'electron';
-import { spawn, execSync, ChildProcess } from 'child_process';
+import { bridge } from './web-bridge';
+import { spawn, ChildProcess } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
 import * as fs from 'fs';
+import { dataDir } from './paths';
 import type { EdgeConfig } from '../shared/edge-api';
 
 const DEFAULT_CONFIG: EdgeConfig = { port: 8080, workspaceId: 0 };
 
 function getConfigPath(): string {
-  return path.join(app.getPath('userData'), 'edge-compute.json');
+  return path.join(dataDir, 'edge-compute.json');
 }
 
 function loadConfig(): EdgeConfig {
@@ -20,6 +21,7 @@ function loadConfig(): EdgeConfig {
 }
 
 function saveConfig(cfg: EdgeConfig): void {
+  fs.mkdirSync(dataDir, { recursive: true });
   fs.writeFileSync(getConfigPath(), JSON.stringify(cfg, null, 2));
 }
 
@@ -47,24 +49,14 @@ function killChild(): void {
   });
 }
 
-function killZombies(): void {
-  try {
-    execSync('pkill -9 -f "bin/rpc server"', { stdio: 'ignore' });
-  } catch {
-    // Nothing matched.
-  }
-}
-
 export function setupEdgeComputeHandlers(): void {
-  killZombies();
 
-  ipcMain.handle('edge:load-config', () => loadConfig());
+  bridge.handle('edge:load-config', () => loadConfig());
 
-  ipcMain.handle('edge:status', () => ({ running: child !== null }));
+  bridge.handle('edge:status', () => ({ running: child !== null }));
 
-  ipcMain.handle('edge:start', async (event, port: number, workspaceId: number) => {
+  bridge.handle('edge:start', async (event, port: number, workspaceId: number) => {
     killChild();
-    killZombies();
     await pendingDeath;
     const session = ++currentSession;
 
@@ -97,7 +89,7 @@ export function setupEdgeComputeHandlers(): void {
     });
   });
 
-  ipcMain.handle('edge:stop', () => { killChild(); });
+  bridge.handle('edge:stop', () => { killChild(); });
 }
 
 export function stopEdgeCompute(): void {

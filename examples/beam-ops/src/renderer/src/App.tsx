@@ -242,14 +242,6 @@ export default function App() {
     if (meta.center) {
       setFlyTarget({ center: meta.center, zoom: meta.zoom ?? 12 });
     }
-    const persisted = {
-      filePath: meta.filePath,
-      name: meta.name,
-      centerLng: meta.center ? meta.center[0] : null,
-      centerLat: meta.center ? meta.center[1] : null,
-      zoom: meta.zoom
-    };
-    window.layersApi.upsert(persisted);
     const entry: LayerEntry = { filePath: meta.filePath, name: meta.name, center: meta.center, zoom: meta.zoom };
     setSavedLayers(prev => [entry, ...prev.filter(l => l.filePath !== meta.filePath)]);
   };

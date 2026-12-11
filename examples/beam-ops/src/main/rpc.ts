@@ -1,5 +1,5 @@
-import { ipcMain } from 'electron';
-import { spawn, execSync, ChildProcess } from 'child_process';
+import { bridge } from './web-bridge';
+import { spawn, ChildProcess } from 'child_process';
 import * as os from 'os';
 import * as path from 'path';
 
@@ -7,16 +7,6 @@ function getRpcBin(): string {
   // Matches the production install location from install-rpc.sh (downloaded from GCS).
   // Dev deploy also installs here via `make ship-local`.
   return path.join(os.homedir(), 'bin', 'rpc');
-}
-
-// Kill any leftover rpc binary from a previous session that may still be
-// holding the webhook port (:8080).
-function killZombies(): void {
-  try {
-    execSync('pkill -9 -f "bin/rpc shell"', { stdio: 'ignore' });
-  } catch {
-    // Nothing matched — pkill exits 1 when no processes were found.
-  }
 }
 
 const ANSI_RE = /\x1B\[[0-9;]*[mGKHFJA-Za-z]|\x1B[()][AB01]/g;
@@ -40,6 +30,7 @@ function processOutput(raw: string): string[] {
 }
 
 let child: ChildProcess | null = null;
+let owner: number | null = null;
 // Monotonically increasing. Incremented in TWO places:
 //   1. killChild() — immediately invalidates the killed process's handlers.
 //   2. rpc:start — creates a fresh, unique session for the new child.
@@ -69,11 +60,13 @@ function killChild(): void {
 }
 
 export function setupRpcHandlers(): void {
-  killZombies();
-
-  ipcMain.handle('rpc:start', async (event, workspaceId: number, targetUserId?: number) => {
-    killChild();       // Kill any running child; its session is now stale.
-    await pendingDeath; // Wait for it to fully exit and release :8080.
+  bridge.handle('rpc:start', async (event, workspaceId: number, targetUserId?: number) => {
+    if (owner !== null && owner !== event.sender.id) throw new Error('The shell is open in another tab');
+    killChild();
+    owner = event.sender.id;
+    await pendingDeath;
+    if (event.sender.isDestroyed() || owner !== event.sender.id) return;
+    if (child) return;
     // Create a fresh session for the new child *after* the old one is gone.
     const session = ++currentSession;
 
@@ -101,6 +94,7 @@ export function setupRpcHandlers(): void {
     child.on('close', (code) => {
       if (session !== currentSession) return;
       child = null;
+      owner = null;
       if (event.sender.isDestroyed()) return;
       event.sender.send('rpc:exit', code);
     });
@@ -108,12 +102,14 @@ export function setupRpcHandlers(): void {
     child.on('error', (err) => {
       if (session !== currentSession) return;
       child = null;
+      owner = null;
       if (event.sender.isDestroyed()) return;
       event.sender.send('rpc:error', err.message);
     });
   });
 
-  ipcMain.handle('rpc:send', (_, command: string) => {
+  bridge.handle('rpc:send', (event, command: string) => {
+    if (owner !== event.sender.id) throw new Error('The shell is not open in this tab');
     if (!child) throw new Error('shell not running: no process');
     if (!child.stdin?.writable) throw new Error('shell not running: stdin closed');
     return new Promise<void>((resolve, reject) => {
@@ -124,10 +120,11 @@ export function setupRpcHandlers(): void {
     });
   });
 
-  ipcMain.handle('rpc:stop', () => { killChild(); });
+  bridge.handle('rpc:stop', event => stopRpc(event.sender.id));
 }
 
-export function stopRpc(): void {
-  child?.kill('SIGKILL');
-  child = null;
+export function stopRpc(clientId?: number): void {
+  if (clientId !== undefined && owner !== clientId) return;
+  owner = null;
+  killChild();
 }

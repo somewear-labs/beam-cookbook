@@ -1,9 +1,9 @@
-import { ipcMain, shell } from 'electron';
+import { bridge } from './web-bridge';
 import { readdirSync } from 'fs';
 import { deserializeContent } from './proto-deserializer';
 import { parseSensorPayload } from './sensor-parser';
 
-const BEAM_BASE = 'http://localhost:9091';
+const BEAM_BASE = process.env.BEAM_API_BASE ?? 'http://localhost:9091';
 
 // Enrich a payload in-place with sensorType/sensorName/sensorData if it
 // carries a SWL-framed sensor payload in contentBytes.
@@ -110,18 +110,18 @@ let _usbInterval: ReturnType<typeof setInterval> | null = null;
 export function setupBeamHandlers(): void {
   // ── One-shot requests ──────────────────────────────────────────────────────
 
-  ipcMain.handle('beam:health', async () => {
+  bridge.handle('beam:health', async () => {
     try {
       const data = await beamFetch<{ status: string }>('/api/health');
       return data.status === 'UP';
     } catch { return false; }
   });
 
-  ipcMain.handle('beam:auth-state', async () => {
+  bridge.handle('beam:auth-state', async () => {
     return beamFetch('/api/auth/state');
   });
 
-  ipcMain.handle('beam:set-api-key', async (_e, apiKey: string) => {
+  bridge.handle('beam:set-api-key', async (_e, apiKey: string) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     try {
@@ -142,17 +142,17 @@ export function setupBeamHandlers(): void {
     }
   });
 
-  ipcMain.handle('beam:system', async () => {
+  bridge.handle('beam:system', async () => {
     try { return await beamFetch('/api/system'); } catch { return null; }
   });
 
-  ipcMain.handle('beam:workspaces', () => beamFetch('/api/workspaces'));
+  bridge.handle('beam:workspaces', () => beamFetch('/api/workspaces'));
 
-  ipcMain.handle('beam:activate-workspace', (_e, workspaceId: string) =>
+  bridge.handle('beam:activate-workspace', (_e, workspaceId: string) =>
     beamFetch('/api/workspace/activate', { method: 'POST', body: JSON.stringify({ workspaceId }) })
   );
 
-  ipcMain.handle('beam:device-connect', async (_e, port?: string) => {
+  bridge.handle('beam:device-connect', async (_e, port?: string) => {
     try {
       await beamFetch('/api/device/connect', { method: 'POST', body: port ? JSON.stringify({ port }) : '{}' });
       return true;
@@ -161,7 +161,7 @@ export function setupBeamHandlers(): void {
     }
   });
 
-  ipcMain.handle('beam:device-disconnect', async () => {
+  bridge.handle('beam:device-disconnect', async () => {
     try {
       await beamFetch('/api/device/disconnect', { method: 'POST', body: '{}' });
       return true;
@@ -170,33 +170,29 @@ export function setupBeamHandlers(): void {
     }
   });
 
-  ipcMain.handle('beam:provision-edge', (_e, name: string) =>
+  bridge.handle('beam:provision-edge', (_e, name: string) =>
     beamFetch('/api/edge-compute/provision', { method: 'POST', body: JSON.stringify({ name }) })
   );
 
-  ipcMain.handle('beam:validate-server', (_e, host: string) =>
+  bridge.handle('beam:validate-server', (_e, host: string) =>
     beamFetch('/api/auth/validate-server', { method: 'POST', body: JSON.stringify({ host }) })
   );
 
-  ipcMain.handle('beam:open-external', (_e, url: string) => {
-    shell.openExternal(url);
-  });
-
-  ipcMain.handle('beam:check-auth-token', (_e, nonce: string) =>
+  bridge.handle('beam:check-auth-token', (_e, nonce: string) =>
     beamFetch(`/api/auth/token?nonce=${encodeURIComponent(nonce)}`, {}, 5000)
   );
 
-  ipcMain.handle('beam:fetch-organizations', (_e, nonce: string) =>
+  bridge.handle('beam:fetch-organizations', (_e, nonce: string) =>
     beamFetch(`/api/auth/organizations?nonce=${encodeURIComponent(nonce)}`)
   );
 
-  ipcMain.handle('beam:create-api-key', (_e, organizationId: string, nonce: string) =>
+  bridge.handle('beam:create-api-key', (_e, organizationId: string, nonce: string) =>
     beamFetch('/api/auth/create-api-key', { method: 'POST', body: JSON.stringify({ organizationId, nonce }) })
   );
 
-  ipcMain.handle('beam:identities', () => beamFetch('/api/identities'));
+  bridge.handle('beam:identities', () => beamFetch('/api/identities'));
 
-  ipcMain.handle('beam:payloads', async () => {
+  bridge.handle('beam:payloads', async () => {
     const payloads = await beamFetch<Record<string, unknown>[]>('/api/payloads');
     const seen = new Set<string>();
     return Promise.all(
@@ -220,7 +216,7 @@ export function setupBeamHandlers(): void {
     );
   });
 
-  ipcMain.handle('beam:payload-by-datagram-id', async (_event, datagramId: string) => {
+  bridge.handle('beam:payload-by-datagram-id', async (_event, datagramId: string) => {
     const payload = await beamFetch<Record<string, unknown>>(
       `/api/payloads/${encodeURIComponent(datagramId)}`
     );
@@ -231,33 +227,33 @@ export function setupBeamHandlers(): void {
     return payload;
   });
 
-  ipcMain.handle('beam:network', () => beamFetch('/api/device/network'));
+  bridge.handle('beam:network', () => beamFetch('/api/device/network'));
 
-  ipcMain.handle('beam:queue', (_e, channel?: string) => {
+  bridge.handle('beam:queue', (_e, channel?: string) => {
     const path = channel ? `/api/queue?channel=${encodeURIComponent(channel)}` : '/api/queue';
     return beamFetch(path);
   });
 
-  ipcMain.handle('beam:cancel-package', (_e, parcelId: number, channel?: string) => {
+  bridge.handle('beam:cancel-package', (_e, parcelId: number, channel?: string) => {
     const path = channel
       ? `/api/package/${parcelId}/cancel?channel=${encodeURIComponent(channel)}`
       : `/api/package/${parcelId}/cancel`;
     return beamFetch(path, { method: 'POST', body: '' });
   });
 
-  ipcMain.handle('beam:flush-queue', async () => {
+  bridge.handle('beam:flush-queue', async () => {
     const result = await beamFetch<{ flushed: boolean }>('/api/device/flush-queue', { method: 'POST', body: '' });
     return { flushed: result?.flushed ? 1 : 0, total: 1 };
   });
 
-  ipcMain.handle('beam:queue-report', () =>
+  bridge.handle('beam:queue-report', () =>
     beamFetch('/api/device/queue-report/tail?format=json')
   );
 
 
   // ── SSE tails ──────────────────────────────────────────────────────────────
 
-  ipcMain.on('beam:tail-payloads', async (event) => {
+  bridge.on('beam:tail-payloads', async (event) => {
     const id = event.sender.id;
     _payloadTails.get(id)?.abort();
     const ctrl = new AbortController();
@@ -282,12 +278,12 @@ export function setupBeamHandlers(): void {
     });
   });
 
-  ipcMain.on('beam:stop-tail', (event) => {
+  bridge.on('beam:stop-tail', (event) => {
     _payloadTails.get(event.sender.id)?.abort();
     _payloadTails.delete(event.sender.id);
   });
 
-  ipcMain.on('beam:tail-network', (event) => {
+  bridge.on('beam:tail-network', (event) => {
     const id = event.sender.id;
     _networkTails.get(id)?.abort();
     const ctrl = new AbortController();
@@ -298,12 +294,12 @@ export function setupBeamHandlers(): void {
     });
   });
 
-  ipcMain.on('beam:stop-network-tail', (event) => {
+  bridge.on('beam:stop-network-tail', (event) => {
     _networkTails.get(event.sender.id)?.abort();
     _networkTails.delete(event.sender.id);
   });
 
-  ipcMain.on('beam:tail-satellite-quality', (event) => {
+  bridge.on('beam:tail-satellite-quality', (event) => {
     const id = event.sender.id;
     _satTails.get(id)?.abort();
     const ctrl = new AbortController();
@@ -314,12 +310,12 @@ export function setupBeamHandlers(): void {
     });
   });
 
-  ipcMain.on('beam:stop-satellite-quality-tail', (event) => {
+  bridge.on('beam:stop-satellite-quality-tail', (event) => {
     _satTails.get(event.sender.id)?.abort();
     _satTails.delete(event.sender.id);
   });
 
-  ipcMain.on('beam:tail-queue-report', async (event) => {
+  bridge.on('beam:tail-queue-report', async (event) => {
     const id = event.sender.id;
     _queueReportTails.get(id)?.abort();
     const ctrl = new AbortController();
@@ -336,7 +332,7 @@ export function setupBeamHandlers(): void {
     });
   });
 
-  ipcMain.on('beam:stop-queue-report-tail', (event) => {
+  bridge.on('beam:stop-queue-report-tail', (event) => {
     _queueReportTails.get(event.sender.id)?.abort();
     _queueReportTails.delete(event.sender.id);
   });
@@ -376,15 +372,15 @@ export function stopBeamHandlers(): void {
   _queueReportTails.clear();
 }
 
-export function cleanupWindowTails(webContentsId: number): void {
-  _payloadTails.get(webContentsId)?.abort();
-  _payloadTails.delete(webContentsId);
-  _networkTails.get(webContentsId)?.abort();
-  _networkTails.delete(webContentsId);
-  _satTails.get(webContentsId)?.abort();
-  _satTails.delete(webContentsId);
-  _queueReportTails.get(webContentsId)?.abort();
-  _queueReportTails.delete(webContentsId);
+export function cleanupClientTails(clientId: number): void {
+  _payloadTails.get(clientId)?.abort();
+  _payloadTails.delete(clientId);
+  _networkTails.get(clientId)?.abort();
+  _networkTails.delete(clientId);
+  _satTails.get(clientId)?.abort();
+  _satTails.delete(clientId);
+  _queueReportTails.get(clientId)?.abort();
+  _queueReportTails.delete(clientId);
 }
 
 function _usbDevices(): Set<string> {

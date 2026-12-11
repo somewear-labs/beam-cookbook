@@ -5,3 +5,5 @@ dist-electron/
 .DS_Store
 *.local
 /.idea/
+.env
+*.tsbuildinfo

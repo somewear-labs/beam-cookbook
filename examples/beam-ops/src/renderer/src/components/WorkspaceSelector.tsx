@@ -64,10 +64,14 @@ function ProvisionView({ onBack, onDone }: { onBack: () => void; onDone: () => v
         setErrorMsg(result.error ?? 'Server validation failed. Check the domain and try again.');
         return;
       }
-      const callbackUrl = `${result.appUrl}?callback_port=9091&nonce=${result.nonce}`;
-      await beamApi.openExternal(callbackUrl);
+      const callbackUrl = new URL(result.appUrl);
+      if (callbackUrl.protocol !== 'https:' && callbackUrl.protocol !== 'http:') {
+        throw new Error('The authentication server returned an invalid URL');
+      }
+      callbackUrl.searchParams.set('callback_port', '9091');
+      callbackUrl.searchParams.set('nonce', result.nonce);
       setNonce(result.nonce);
-      setAppUrl(result.appUrl);
+      setAppUrl(callbackUrl.href);
       setStep('auth-browser');
 
       const deadline = Date.now() + 5 * 60 * 1000;
@@ -205,7 +209,7 @@ function ProvisionView({ onBack, onDone }: { onBack: () => void; onDone: () => v
 
         {step === 'auth-browser' && (
           <div className="provision-status">
-            <span className="blink">▋</span> WAITING FOR BROWSER AUTHENTICATION...
+            <a href={appUrl} target="_blank" rel="noopener noreferrer">OPEN SIGN-IN</a>
           </div>
         )}
 

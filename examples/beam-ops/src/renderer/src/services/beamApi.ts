@@ -1,5 +1,4 @@
 // ─── Type definitions ─────────────────────────────────────────────────────────
-// These mirror the types defined in preload/index.ts and are used throughout the renderer.
 
 export interface AuthStateResponse {
   state: 'SignedIn' | 'SignedOut' | 'Unknown';
@@ -50,7 +49,7 @@ export interface SystemInfo {
 
 export interface PayloadEvent {
   id?: string;
-  timestamp?: number;
+  timestamp?: string | number;
   type?: string;
   content?: unknown;
   sourceUserId?: number | string;
@@ -124,7 +123,7 @@ export interface OrgItem {
 }
 
 // ─── Shared network tail (ref-counted) ───────────────────────────────────────
-// Only one IPC connection is kept open regardless of how many components
+// Only one network tail is kept open regardless of how many components
 // subscribe. The first subscriber starts it; the last one stops it.
 
 const _networkSubs = new Set<(state: NetworkStateDTO) => void>();
@@ -146,8 +145,8 @@ function _subscribeNetwork(callback: (state: NetworkStateDTO) => void): () => vo
   };
 }
 
-// ─── IPC wrapper helpers ──────────────────────────────────────────────────────
-// All calls go through window.beamApi which is exposed by the preload script.
+// ─── Browser API wrappers ──────────────────────────────────────────────────────
+// All calls go through window.beamApi which forwards requests to the Node server.
 
 export const beamApi = {
   health: (): Promise<boolean> => window.beamApi.health(),
@@ -189,9 +188,6 @@ export const beamApi = {
 
   validateServer: (host: string): Promise<ValidateServerResponse> =>
     window.beamApi.validateServer(host),
-
-  openExternal: (url: string): Promise<void> =>
-    window.beamApi.openExternal(url),
 
   checkAuthToken: (nonce: string): Promise<{ token: string | null }> =>
     window.beamApi.checkAuthToken(nonce),
@@ -237,7 +233,6 @@ declare global {
       tailSatelliteQuality: (callback: (q: SatQuality) => void) => () => void;
       provisionEdge: (name: string) => Promise<WorkspaceInfo>;
       validateServer: (host: string) => Promise<ValidateServerResponse>;
-      openExternal: (url: string) => Promise<void>;
       checkAuthToken: (nonce: string) => Promise<{ token: string | null }>;
       fetchOrganizations: (nonce: string) => Promise<{ organizations: OrgItem[] }>;
       createApiKey: (organizationId: string, nonce: string) => Promise<{ success: boolean; message: string }>;
@@ -245,9 +240,6 @@ declare global {
       cancelPackage: (parcelId: number, channel?: string) => Promise<void>;
       flushQueue: (channel?: string) => Promise<{ flushed: number; total: number }>;
       tailDeviceQueueReport: (callback: (report: DeviceQueueReport) => void) => () => void;
-    };
-    tileApi: {
-      tileServerUrl: string;
     };
   }
 }

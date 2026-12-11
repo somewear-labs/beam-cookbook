@@ -13,9 +13,8 @@ export default function LayerSelector({ currentLayer, onLayerLoaded }: LayerSele
     setLoading(true);
     setError(null);
     try {
-      const filePath = await window.tileApi.openDialog();
-      if (!filePath) return;
-      const meta = await window.tileApi.load(filePath);
+      const meta = await window.tileApi.importLayer();
+      if (!meta) return;
       onLayerLoaded(meta);
     } catch (err) {
       setError('Failed to load layer');

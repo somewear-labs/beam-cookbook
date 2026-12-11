@@ -225,8 +225,8 @@ export default function SeismographPanel() {
             return true;
           })
           .sort((a, b) => {
-            const ta = a.timestamp ? new Date(a.timestamp as string).getTime() : 0;
-            const tb = b.timestamp ? new Date(b.timestamp as string).getTime() : 0;
+            const ta = a.timestamp ? new Date(a.timestamp).getTime() : 0;
+            const tb = b.timestamp ? new Date(b.timestamp).getTime() : 0;
             return ta - tb;
           });
 

@@ -118,10 +118,9 @@ export default function Sidebar({ onLayerLoaded, savedLayers, onLayerRemove, bas
     setLoadingLayer(true);
     setLayerSuccess(false);
     try {
-      const filePath = await window.tileApi.openDialog();
-      if (!filePath) return;
-      const meta = await window.tileApi.load(filePath);
-      onLayerLoaded({ filePath, ...meta });
+      const meta = await window.tileApi.importLayer();
+      if (!meta) return;
+      onLayerLoaded(meta);
       setLayerSuccess(true);
       setTimeout(() => setLayerSuccess(false), 2000);
       setPanelOpen(false);

@@ -1,175 +1,169 @@
-import { app, BrowserWindow, ipcMain, shell, dialog } from 'electron';
-import { join } from 'path';
-import { homedir } from 'os';
-import { readFileSync } from 'fs';
-import { electronApp, optimizer, is } from '@electron-toolkit/utils';
-import { startTileServer, stopTileServer, switchMbtiles } from './tile-server';
+import { randomUUID } from 'node:crypto';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { dirname, join, relative, resolve } from 'node:path';
+import express from 'express';
+import { mountTileRoutes, stopTileServer, switchMbtiles } from './tile-server';
 import { setupRpcHandlers, stopRpc } from './rpc';
-import { listLayers, upsertLayer, removeLayer, closeLayerStore, PersistedLayer } from './layer-store';
-import { setupBeamHandlers, stopBeamHandlers, cleanupWindowTails } from './beam-ipc';
+import { listLayers, upsertLayer, removeLayer, closeLayerStore } from './layer-store';
+import { setupBeamHandlers, stopBeamHandlers, cleanupClientTails } from './beam-ipc';
 import { setupEdgeComputeHandlers, stopEdgeCompute } from './edge-compute';
 import { cameraStreamState, discoverTvpnEdgeNodes } from './tvpn-discovery';
 import { edgeThumbnail, edgeTile } from './edge-media';
-import { setupEdgeVideoHandlers, stopEdgeVideo } from './edge-video-ipc';
+import { closeEdgeViewer, setupEdgeVideoHandlers, stopEdgeVideo } from './edge-video';
+import { attachBridge, bridge } from './web-bridge';
+import { appRoot, dataDir } from './paths';
 
-// ─── MBTiles path ─────────────────────────────────────────────────────────────
-const MBTILES_PATH = join(app.getAppPath(), 'tiles', 'hood-river.mbtiles');
+const host = '127.0.0.1';
+const port = Number(process.env.PORT ?? 4173);
+const mbtilesPath = resolve(appRoot, process.env.MBTILES_PATH ?? 'tiles/hood-river.mbtiles');
+const uploadRoot = join(dataDir, 'layers');
+const uploadType = 'application/octet-stream';
+const maxUploadSize = 256 * 1024 * 1024;
 
-// ─── Mapbox token ─────────────────────────────────────────────────────────────
-// __MAPBOX_TOKEN__ is baked in at build time via Vite define (electron.vite.config.ts).
-// Falls back to runtime sources so dev builds without the env var still work.
-// MAPBOX_DOWNLOADS_TOKEN (sk.*) is download-scoped and won't work for tile API calls.
-declare const __MAPBOX_TOKEN__: string;
-
-function readShellExport(key: string): string | null {
-  const files = ['.zshenv', '.zprofile', '.zshrc', '.profile', '.bash_profile', '.bashrc'];
-  const re = new RegExp(`^export\\s+${key}\\s*=\\s*(.+)$`, 'm');
-  for (const f of files) {
-    try {
-      const content = readFileSync(join(homedir(), f), 'utf-8');
-      const m = content.match(re);
-      if (m) {
-        let val = m[1].trim();
-        if ((val.startsWith("'") && val.endsWith("'")) || (val.startsWith('"') && val.endsWith('"'))) {
-          val = val.slice(1, -1);
-        }
-        return val;
-      }
-    } catch { /* file missing, skip */ }
-  }
-  return null;
+function isLocalHost(value: string | undefined): boolean {
+  return value === `${host}:${port}` || value === `localhost:${port}`;
 }
 
-function readMapboxToken(): string | null {
-  if (__MAPBOX_TOKEN__) return __MAPBOX_TOKEN__;
-  if (process.env.MAPBOX_ACCESS_TOKEN) return process.env.MAPBOX_ACCESS_TOKEN;
-  const fromShell = readShellExport('MAPBOX_ACCESS_TOKEN');
-  if (fromShell) return fromShell;
-  try {
-    const propsPath = join(homedir(), '.gradle', 'gradle.properties');
-    const content = readFileSync(propsPath, 'utf-8');
-    const accessMatch = content.match(/^MAPBOX_ACCESS_TOKEN\s*=\s*(.+)$/m);
-    if (accessMatch) return accessMatch[1].trim();
-    // Fall back to the downloads token — sk.* has broader scopes and works for geocoding
-    const downloadsMatch = content.match(/^MAPBOX_DOWNLOADS_TOKEN\s*=\s*(.+)$/m);
-    if (downloadsMatch) return downloadsMatch[1].trim();
-  } catch { /* gradle.properties missing */ }
-  return null;
+function isLocalOrigin(requestHost: string | undefined, origin: string | undefined): boolean {
+  return isLocalHost(requestHost) && origin === `http://${requestHost}`;
 }
 
-ipcMain.handle('config:mapbox-token', () => readMapboxToken());
-ipcMain.handle('edge:discover-tvpn', () => discoverTvpnEdgeNodes());
-ipcMain.handle('edge:thumbnail', (_event, address: string, serviceId: string) => edgeThumbnail(address, serviceId));
-ipcMain.handle('edge:camera-state', (_event, address: string, serviceId: string) => cameraStreamState(address, serviceId));
-ipcMain.handle('edge:set-camera-enabled', (_event, address: string, serviceId: string, enabled: unknown) => {
-  if (typeof enabled !== 'boolean') throw new Error('Invalid camera state');
-  return cameraStreamState(address, serviceId, enabled);
-});
-ipcMain.handle('edge:tile', (_event, address: string, serviceId: string, z: number, x: number, y: number) =>
-  edgeTile(address, serviceId, z, x, y)
-);
+async function start(): Promise<void> {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid PORT');
 
-// ─── Tile Layer IPC ───────────────────────────────────────────────────────────
-
-ipcMain.handle('tiles:open-dialog', async () => {
-  const result = await dialog.showOpenDialog({
-    title: 'Select MBTiles File',
-    filters: [{ name: 'MBTiles', extensions: ['mbtiles'] }],
-    properties: ['openFile']
+  const app = express();
+  app.disable('x-powered-by');
+  app.use((request, response, next) => {
+    if (!isLocalHost(request.headers.host)) {
+      response.sendStatus(403);
+      return;
+    }
+    response.set('X-Content-Type-Options', 'nosniff');
+    response.set('X-Frame-Options', 'DENY');
+    next();
   });
-  if (result.canceled || result.filePaths.length === 0) return null;
-  return result.filePaths[0];
-});
 
-ipcMain.handle('tiles:load', async (_event, filePath: string) => {
-  return switchMbtiles(filePath);
-});
+  const server = createServer(app);
+  const closeBridge = attachBridge(server, isLocalOrigin, client => {
+    cleanupClientTails(client.id);
+    closeEdgeViewer(client.id);
+    stopRpc(client.id);
+  });
 
-// ─── Layer Persistence IPC ────────────────────────────────────────────────────
+  bridge.handle('config:mapbox-token', () => {
+    const token = process.env.MAPBOX_ACCESS_TOKEN;
+    return token?.startsWith('pk.') ? token : null;
+  });
+  bridge.handle('edge:discover-tvpn', () => discoverTvpnEdgeNodes());
+  bridge.handle('edge:thumbnail', (_event, address: string, serviceId: string) => edgeThumbnail(address, serviceId));
+  bridge.handle('edge:camera-state', (_event, address: string, serviceId: string) => cameraStreamState(address, serviceId));
+  bridge.handle('edge:set-camera-enabled', (_event, address: string, serviceId: string, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') throw new Error('Invalid camera state');
+    return cameraStreamState(address, serviceId, enabled);
+  });
+  bridge.handle('edge:tile', async (_event, address: string, serviceId: string, z: number, x: number, y: number) => {
+    const tile = await edgeTile(address, serviceId, z, x, y);
+    return tile ? Buffer.from(tile).toString('base64') : null;
+  });
 
-ipcMain.handle('layers:list', () => listLayers());
-
-ipcMain.handle('layers:upsert', (_event, layer: PersistedLayer) => upsertLayer(layer));
-
-ipcMain.handle('layers:remove', (_event, filePath: string) => removeLayer(filePath));
-
-// ─── Window creation ──────────────────────────────────────────────────────────
-
-function createWindow(): void {
-  const mainWindow = new BrowserWindow({
-    width: 1440,
-    height: 900,
-    minWidth: 1024,
-    minHeight: 700,
-    backgroundColor: '#090e15',
-    titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 16, y: 12 },
-    webPreferences: {
-      preload: join(__dirname, '../preload/index.js'),
-      sandbox: false,
-      contextIsolation: true,
-      nodeIntegration: false
+  bridge.handle('tiles:load', async (_event, filePath: string) => {
+    if (!(await listLayers()).some(layer => layer.filePath === filePath)) {
+      throw new Error('Map layer is not saved');
+    }
+    return switchMbtiles(filePath);
+  });
+  bridge.handle('layers:list', () => listLayers());
+  bridge.handle('layers:remove', async (_event, filePath: string) => {
+    if (!(await listLayers()).some(layer => layer.filePath === filePath)) return;
+    await removeLayer(filePath);
+    const directory = dirname(filePath);
+    if (dirname(directory) === uploadRoot && /^[0-9a-f-]{36}$/.test(relative(uploadRoot, directory))) {
+      await rm(directory, { recursive: true, force: true }).catch(console.error);
     }
   });
 
-  mainWindow.on('ready-to-show', () => {
-    mainWindow.show();
+  app.post('/api/layers/upload', (request, response, next) => {
+    if (!isLocalOrigin(request.headers.host, request.headers.origin)) {
+      response.sendStatus(403);
+      return;
+    }
+    if (!request.is(uploadType)) {
+      response.sendStatus(415);
+      return;
+    }
+    next();
+  }, express.raw({ type: uploadType, limit: maxUploadSize, inflate: false }), async (request, response) => {
+    const name = request.query.name;
+    if (typeof name !== 'string' || !/^[^/\\\x00-\x1f]{1,200}\.mbtiles$/i.test(name) || !Buffer.isBuffer(request.body)) {
+      response.status(400).json({ error: 'Select an MBTiles file' });
+      return;
+    }
+    const directory = join(uploadRoot, randomUUID());
+    const filePath = join(directory, name);
+    try {
+      await mkdir(directory, { recursive: true });
+      await writeFile(filePath, request.body);
+      const metadata = await switchMbtiles(filePath, layer => upsertLayer({
+        filePath,
+        name: layer.name,
+        centerLng: layer.center?.[0] ?? null,
+        centerLat: layer.center?.[1] ?? null,
+        zoom: layer.zoom
+      }));
+      response.status(201).json({ filePath, ...metadata });
+    } catch (error) {
+      await rm(directory, { recursive: true, force: true }).catch(console.error);
+      console.error('[Beam Ops] MBTiles import failed:', error);
+      response.status(400).json({ error: 'Could not import the MBTiles file' });
+    }
   });
 
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
-    return { action: 'deny' };
-  });
-
-  mainWindow.on('closed', () => {
-    cleanupWindowTails(mainWindow.webContents.id);
-  });
-
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL']);
-  } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'));
-  }
-}
-
-// ─── App lifecycle ────────────────────────────────────────────────────────────
-
-app.whenReady().then(async () => {
-  electronApp.setAppUserModelId('com.somewearlabs.beam-ops');
-  setupRpcHandlers();
   setupBeamHandlers();
+  setupRpcHandlers();
   setupEdgeComputeHandlers();
   setupEdgeVideoHandlers();
+  mountTileRoutes(app);
 
-  app.on('browser-window-created', (_, window) => {
-    optimizer.watchWindowShortcuts(window);
-  });
-
-  // Start tile server before showing window
   try {
-    await startTileServer(MBTILES_PATH);
-  } catch (err) {
-    console.warn('[Main] Tile server failed to start:', err);
+    await switchMbtiles(mbtilesPath);
+  } catch {
+    console.warn('[Beam Ops] Could not open the default tiles:', mbtilesPath);
   }
 
-  createWindow();
+  let closeVite: (() => Promise<void>) | undefined;
+  if (process.argv.includes('--dev')) {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({ server: { middlewareMode: true, hmr: { server } } });
+    app.use(vite.middlewares);
+    closeVite = () => vite.close();
+  } else {
+    app.use(express.static(join(appRoot, 'dist/client')));
+  }
 
-  app.on('activate', function () {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  server.listen(port, host, () => console.log(`Beam Ops is running at http://${host}:${port}`));
+  server.on('error', error => {
+    console.error('[Beam Ops] Server failed:', error);
+    shutdown(1);
   });
-});
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
+  function shutdown(status: number): void {
+    closeBridge();
+    void closeVite?.();
+    stopBeamHandlers();
+    stopRpc();
+    stopEdgeCompute();
+    stopEdgeVideo();
+    stopTileServer();
+    closeLayerStore();
+    server.close(() => process.exit(status));
+    server.closeAllConnections();
   }
-});
+  process.once('SIGINT', () => shutdown(0));
+  process.once('SIGTERM', () => shutdown(0));
+}
 
-app.on('will-quit', () => {
-  stopRpc();
-  stopBeamHandlers();
-  stopEdgeCompute();
-  stopEdgeVideo();
-  stopTileServer();
-  closeLayerStore();
+start().catch(error => {
+  console.error('[Beam Ops] Startup failed:', error);
+  process.exit(1);
 });

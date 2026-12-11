@@ -1,8 +1,8 @@
 import type { Database } from 'sql.js';
 import { getSqlJs } from './sql-init';
-import { app } from 'electron';
+import { dataDir } from './paths';
 import { join } from 'path';
-import { readFileSync, writeFileSync, existsSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'fs';
 
 export interface PersistedLayer {
   filePath: string;
@@ -18,7 +18,9 @@ let dbPath: string | null = null;
 async function getDb(): Promise<Database> {
   if (db) return db;
   const SQL = await getSqlJs();
-  dbPath = join(app.getPath('userData'), 'beam-ops-state.db');
+  if (db) return db;
+  mkdirSync(dataDir, { recursive: true });
+  dbPath = join(dataDir, 'beam-ops-state.db');
   const existing = existsSync(dbPath) ? readFileSync(dbPath) : null;
   db = new SQL.Database(existing ?? undefined);
   db.run(`
@@ -36,7 +38,9 @@ async function getDb(): Promise<Database> {
 }
 
 function persist(): void {
-  writeFileSync(dbPath!, Buffer.from(db!.export()));
+  const pending = dbPath! + '.tmp';
+  writeFileSync(pending, Buffer.from(db!.export()));
+  renameSync(pending, dbPath!);
 }
 
 export async function listLayers(): Promise<PersistedLayer[]> {

@@ -1,14 +1,9 @@
-import express from 'express';
-import cors from 'cors';
-import { join } from 'path';
-import { existsSync, readFileSync } from 'fs';
-import http from 'http';
+import type { Express } from 'express';
+import { basename } from 'node:path';
+import { readFileSync } from 'node:fs';
 import type { Database } from 'sql.js';
 import { getSqlJs } from './sql-init';
 
-const TILE_SERVER_PORT = 3002;
-
-let server: http.Server | null = null;
 let db: Database | null = null;
 
 export interface MbtilesMetadata {
@@ -18,7 +13,7 @@ export interface MbtilesMetadata {
 }
 
 function readMbtilesMetadata(database: Database, filePath: string): MbtilesMetadata {
-  const fileName = filePath.split('/').pop()?.replace(/\.mbtiles$/i, '') ?? filePath;
+  const fileName = basename(filePath, '.mbtiles');
   try {
     const stmt = database.prepare('SELECT name, value FROM metadata');
     const meta: Record<string, string> = {};
@@ -58,50 +53,29 @@ function readMbtilesMetadata(database: Database, filePath: string): MbtilesMetad
   }
 }
 
-export async function switchMbtiles(filePath: string): Promise<MbtilesMetadata> {
-  if (db) {
-    try { db.close(); } catch { /* ignore */ }
-    db = null;
-  }
-
-  const fileName = filePath.split('/').pop()?.replace(/\.mbtiles$/i, '') ?? filePath;
-
-  if (!existsSync(filePath)) {
-    console.warn('[TileServer] switchMbtiles: file not found:', filePath);
-    return { center: null, zoom: null, name: fileName };
-  }
-
+export async function switchMbtiles(
+  filePath: string,
+  beforeActivate?: (metadata: MbtilesMetadata) => Promise<void>
+): Promise<MbtilesMetadata> {
+  const SQL = await getSqlJs();
+  const next = new SQL.Database(readFileSync(filePath));
   try {
-    const SQL = await getSqlJs();
-    db = new SQL.Database(readFileSync(filePath));
-    console.log('[TileServer] Switched to MBTiles:', filePath);
-    return readMbtilesMetadata(db, filePath);
-  } catch (err) {
-    console.error('[TileServer] Failed to open MBTiles:', err);
-    db = null;
-    return { center: null, zoom: null, name: fileName };
+    // Fail early for SQLite databases without an MBTiles tiles table.
+    next.exec('SELECT zoom_level, tile_column, tile_row, tile_data FROM tiles LIMIT 0');
+    const metadata = readMbtilesMetadata(next, filePath);
+    await beforeActivate?.(metadata);
+    db?.close();
+    db = next;
+    return metadata;
+  } catch (error) {
+    next.close();
+    throw error;
   }
 }
 
-export async function startTileServer(mbtilesPath: string): Promise<void> {
-  if (existsSync(mbtilesPath)) {
-    try {
-      const SQL = await getSqlJs();
-      db = new SQL.Database(readFileSync(mbtilesPath));
-      console.log('[TileServer] Opened MBTiles:', mbtilesPath);
-    } catch (err) {
-      console.warn('[TileServer] Could not open MBTiles, tiles will be empty:', err);
-    }
-  } else {
-    console.warn('[TileServer] MBTiles not found at:', mbtilesPath);
-    console.warn('[TileServer] Run `npm run tiles:create` to download tiles.');
-  }
-
-  const expressApp = express();
-  expressApp.use(cors({ origin: '*', methods: ['GET'], allowedHeaders: ['Content-Type'] }));
-
+export function mountTileRoutes(expressApp: Express): void {
   expressApp.get('/health', (_req, res) => {
-    res.json({ status: 'OK', mbtiles: mbtilesPath, dbOpen: db !== null });
+    res.json({ status: 'OK', dbOpen: db !== null });
   });
 
   expressApp.get('/tiles/:z/:x/:y', (req, res) => {
@@ -109,7 +83,7 @@ export async function startTileServer(mbtilesPath: string): Promise<void> {
     const x = parseInt(req.params.x, 10);
     const y = parseInt(req.params.y, 10);
 
-    if (isNaN(z) || isNaN(x) || isNaN(y)) {
+    if (z < 0 || z > 24 || ![z, x, y].every(Number.isInteger)) {
       res.status(400).send('Invalid tile coordinates');
       return;
     }
@@ -133,9 +107,15 @@ export async function startTileServer(mbtilesPath: string): Promise<void> {
           res.status(204).end();
           return;
         }
-        res.set('Content-Type', 'image/png');
+        const tile = Buffer.from(row.tile_data);
+        let contentType = 'image/png';
+        if (tile[0] === 0xff && tile[1] === 0xd8) contentType = 'image/jpeg';
+        if (tile.toString('ascii', 0, 4) === 'RIFF' && tile.toString('ascii', 8, 12) === 'WEBP') {
+          contentType = 'image/webp';
+        }
+        res.set('Content-Type', contentType);
         res.set('Cache-Control', 'public, max-age=86400');
-        res.send(Buffer.from(row.tile_data));
+        res.send(tile);
       } else {
         stmt.free();
         res.status(204).end();
@@ -145,32 +125,9 @@ export async function startTileServer(mbtilesPath: string): Promise<void> {
       res.status(500).send('Tile read error');
     }
   });
-
-  return new Promise((resolve, reject) => {
-    server = expressApp.listen(TILE_SERVER_PORT, '127.0.0.1', () => {
-      console.log(`[TileServer] Listening on http://127.0.0.1:${TILE_SERVER_PORT}`);
-      resolve();
-    });
-    server.on('error', (err: NodeJS.ErrnoException) => {
-      if (err.code === 'EADDRINUSE') {
-        console.log(`[TileServer] Port ${TILE_SERVER_PORT} already in use, reusing existing server`);
-        server = null;
-        resolve();
-      } else {
-        console.error('[TileServer] Server error:', err);
-        reject(err);
-      }
-    });
-  });
 }
 
 export function stopTileServer(): void {
-  if (db) {
-    db.close();
-    db = null;
-  }
-  if (server) {
-    server.close();
-    server = null;
-  }
+  db?.close();
+  db = null;
 }
